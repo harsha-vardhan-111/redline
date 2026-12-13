@@ -1,0 +1,15 @@
+{
+  "name": "redline",
+  "owner": {
+    "name": "Harsha Vardhan",
+    "url": "https://github.com/harsha-vardhan-111"
+  },
+  "plugins": [
+    {
+      "name": "redline",
+      "source": "./",
+      "description": "Check a drafted document against the terms you set. Lists every number, date, condition or caveat the draft changed, added or softened.",
+      "version": "0.1.0"
+    }
+  ]
+}

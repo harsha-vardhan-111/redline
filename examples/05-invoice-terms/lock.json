@@ -1,0 +1,23 @@
+{
+  "title": "Invoice payment terms",
+  "default_year": 2027,
+  "source_text": "Payment terms for our invoices: Net 7. Late payments incur a late fee of 1.5% per month on the unpaid balance.",
+  "terms": [
+    {
+      "id": "T1",
+      "name": "Payment due",
+      "kind": "duration",
+      "value": "Net 7"
+    },
+    {
+      "id": "T2",
+      "name": "Late fee",
+      "kind": "percent",
+      "value": "1.5%"
+    }
+  ],
+  "forbidden": [
+    "Do not add conditions, caps or disclaimers",
+    "Do not change any number or date"
+  ]
+}

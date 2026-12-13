@@ -1,0 +1,35 @@
+{
+  "title": "Job offer letter",
+  "default_year": 2027,
+  "source_text": "Offer letter for Priya, Senior Engineer. Annual salary ₹18,00,000. Start date March 2, 2027. Notice period 60 days. Joining bonus ₹1,00,000 paid with the first salary.",
+  "terms": [
+    {
+      "id": "T1",
+      "name": "Salary",
+      "kind": "money",
+      "value": "₹18,00,000"
+    },
+    {
+      "id": "T2",
+      "name": "Start date",
+      "kind": "date",
+      "value": "2027-03-02"
+    },
+    {
+      "id": "T3",
+      "name": "Notice period",
+      "kind": "duration",
+      "value": "60 days"
+    },
+    {
+      "id": "T4",
+      "name": "Joining bonus",
+      "kind": "money",
+      "value": "₹1,00,000"
+    }
+  ],
+  "forbidden": [
+    "Do not add conditions, caps or disclaimers",
+    "Do not change any number or date"
+  ]
+}

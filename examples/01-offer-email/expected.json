@@ -1,0 +1,10 @@
+{
+  "catch": [
+    "Discount",
+    "Offer ends",
+    "while supplies last",
+    "subject to credit approval",
+    "eligible"
+  ],
+  "min_silent": 4
+}

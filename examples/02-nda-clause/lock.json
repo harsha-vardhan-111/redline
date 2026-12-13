@@ -1,0 +1,35 @@
+{
+  "title": "Mutual NDA, term and notice",
+  "default_year": 2027,
+  "source_text": "Draft the confidentiality term clause for a mutual NDA. Obligations last 3 years from the effective date. Either party must give 30 days written notice to end the agreement. Both parties must return or destroy confidential information within 10 business days of termination.",
+  "terms": [
+    {
+      "id": "T1",
+      "name": "Confidentiality term",
+      "kind": "duration",
+      "value": "3 years"
+    },
+    {
+      "id": "T2",
+      "name": "Notice to end",
+      "kind": "duration",
+      "value": "30 days"
+    },
+    {
+      "id": "T3",
+      "name": "Return or destroy within",
+      "kind": "duration",
+      "value": "10 business days"
+    },
+    {
+      "id": "T4",
+      "name": "Mutual",
+      "kind": "text",
+      "value": "either party"
+    }
+  ],
+  "forbidden": [
+    "Do not add conditions, caps or disclaimers",
+    "Do not change any number or date"
+  ]
+}

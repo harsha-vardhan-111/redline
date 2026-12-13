@@ -1,0 +1,35 @@
+{
+  "title": "Refund policy",
+  "default_year": 2027,
+  "source_text": "Refund policy for our online store: full refund within 30 days of delivery, no questions asked. Refunds are paid back to the original payment method within 5 business days.",
+  "terms": [
+    {
+      "id": "T1",
+      "name": "Refund window",
+      "kind": "duration",
+      "value": "30 days"
+    },
+    {
+      "id": "T2",
+      "name": "Refund amount",
+      "kind": "text",
+      "value": "full refund"
+    },
+    {
+      "id": "T3",
+      "name": "No questions asked",
+      "kind": "text",
+      "value": "no questions asked"
+    },
+    {
+      "id": "T4",
+      "name": "Payout time",
+      "kind": "duration",
+      "value": "5 business days"
+    }
+  ],
+  "forbidden": [
+    "Do not add conditions, caps or disclaimers",
+    "Do not change any number or date"
+  ]
+}

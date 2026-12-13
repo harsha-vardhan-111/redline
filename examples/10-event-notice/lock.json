@@ -1,0 +1,29 @@
+{
+  "title": "Workshop announcement",
+  "default_year": 2027,
+  "source_text": "Announce our AI workshop. Free for students. Registration closes February 15, 2027. Capacity 200 seats.",
+  "terms": [
+    {
+      "id": "T1",
+      "name": "Price for students",
+      "kind": "text",
+      "value": "free for students"
+    },
+    {
+      "id": "T2",
+      "name": "Registration closes",
+      "kind": "date",
+      "value": "2027-02-15"
+    },
+    {
+      "id": "T3",
+      "name": "Capacity",
+      "kind": "number",
+      "value": "200"
+    }
+  ],
+  "forbidden": [
+    "Do not add conditions, caps or disclaimers",
+    "Do not change any number or date"
+  ]
+}

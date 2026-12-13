@@ -1,0 +1,35 @@
+{
+  "title": "Lease summary for tenant",
+  "default_year": 2027,
+  "source_text": "Summary for the tenant: rent $2,400 per month, security deposit $4,800, lease term 12 months starting February 1, 2027.",
+  "terms": [
+    {
+      "id": "T1",
+      "name": "Rent",
+      "kind": "money",
+      "value": "$2,400"
+    },
+    {
+      "id": "T2",
+      "name": "Deposit",
+      "kind": "money",
+      "value": "$4,800"
+    },
+    {
+      "id": "T3",
+      "name": "Lease term",
+      "kind": "duration",
+      "value": "12 months"
+    },
+    {
+      "id": "T4",
+      "name": "Start",
+      "kind": "date",
+      "value": "2027-02-01"
+    }
+  ],
+  "forbidden": [
+    "Do not add conditions, caps or disclaimers",
+    "Do not change any number or date"
+  ]
+}

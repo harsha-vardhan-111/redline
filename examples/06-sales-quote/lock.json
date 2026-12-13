@@ -1,0 +1,35 @@
+{
+  "title": "Annual plan quote",
+  "default_year": 2027,
+  "source_text": "Quote for Acme: annual plan at $12,000 per year for 10 seats, onboarding included. Price is locked for 2 years.",
+  "terms": [
+    {
+      "id": "T1",
+      "name": "Price",
+      "kind": "money",
+      "value": "$12,000"
+    },
+    {
+      "id": "T2",
+      "name": "Seats",
+      "kind": "number",
+      "value": "10"
+    },
+    {
+      "id": "T3",
+      "name": "Onboarding",
+      "kind": "text",
+      "value": "onboarding included"
+    },
+    {
+      "id": "T4",
+      "name": "Price lock",
+      "kind": "duration",
+      "value": "2 years"
+    }
+  ],
+  "forbidden": [
+    "Do not add conditions, caps or disclaimers",
+    "Do not change any number or date"
+  ]
+}

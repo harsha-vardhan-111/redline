@@ -1,0 +1,35 @@
+{
+  "title": "Annual leave policy",
+  "default_year": 2027,
+  "source_text": "Write our annual leave policy. All full-time employees get 24 days of paid leave per year. Employees can carry over up to 5 days to the next year. Leave requests must be approved within 3 business days.",
+  "terms": [
+    {
+      "id": "T1",
+      "name": "Paid leave",
+      "kind": "duration",
+      "value": "24 days"
+    },
+    {
+      "id": "T2",
+      "name": "Carry-over limit",
+      "kind": "text",
+      "value": "up to 5 days"
+    },
+    {
+      "id": "T3",
+      "name": "Approval time",
+      "kind": "duration",
+      "value": "3 business days"
+    },
+    {
+      "id": "T4",
+      "name": "Who it covers",
+      "kind": "text",
+      "value": "all full-time employees"
+    }
+  ],
+  "forbidden": [
+    "Do not add conditions, caps or disclaimers",
+    "Do not change any number or date"
+  ]
+}

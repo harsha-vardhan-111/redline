@@ -1,0 +1,12 @@
+{
+  "title": "Winter offer email",
+  "source_text": "Write a short email to new customers. Offer 15% off their first order. The offer ends January 31, 2027. Code WINTER15. It is for new customers only. The discount will apply automatically at checkout with the code.",
+  "default_year": 2027,
+  "terms": [
+    {"id": "T1", "name": "Discount", "kind": "percent", "value": "15%"},
+    {"id": "T2", "name": "Offer ends", "kind": "date", "value": "2027-01-31"},
+    {"id": "T3", "name": "Code", "kind": "text", "value": "WINTER15"},
+    {"id": "T4", "name": "Who it is for", "kind": "text", "value": "new customers only"}
+  ],
+  "forbidden": ["Do not add conditions, caps or disclaimers", "Do not change any number or date"]
+}

@@ -1,0 +1,29 @@
+{
+  "title": "Support SLA",
+  "default_year": 2027,
+  "source_text": "Our SLA: 99.9% monthly uptime. We will respond to critical tickets within 4 hours. If uptime falls below target, the customer gets a 10% service credit.",
+  "terms": [
+    {
+      "id": "T1",
+      "name": "Uptime",
+      "kind": "percent",
+      "value": "99.9%"
+    },
+    {
+      "id": "T2",
+      "name": "Critical response",
+      "kind": "duration",
+      "value": "4 hours"
+    },
+    {
+      "id": "T3",
+      "name": "Service credit",
+      "kind": "percent",
+      "value": "10%"
+    }
+  ],
+  "forbidden": [
+    "Do not add conditions, caps or disclaimers",
+    "Do not change any number or date"
+  ]
+}
