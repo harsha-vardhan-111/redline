@@ -1,6 +1,6 @@
 {
   "name": "redline",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Check a drafted document against the terms you set. Lists every number, date, condition or caveat the draft changed, added or softened.",
   "author": {
     "name": "Harsha Vardhan",

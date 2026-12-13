@@ -1,69 +1,158 @@
 #!/usr/bin/env python3
 """redline: check a drafted document against the terms you locked.
 
-Standard library only. Works in Claude Code, the Claude app sandbox, Codex,
-Gemini CLI, or plain Python 3.8+.
+Standard library only, Python 3.8+. Runs anywhere the skill runs: Claude Code,
+the Claude app sandbox, Codex, Cursor, Copilot, Gemini CLI, Windsurf, OpenCode,
+or plain Python on macOS, Linux and Windows.
 
 Commands
-  check     compare a draft with a lock file and report every silent change
-  text      print the plain text of a .docx, .md, .txt or .html file
+  check     compare one or more drafts with a lock file
+  compare   compare a new version with an approved old version (no lock needed)
+  validate  check a lock file for mistakes
+  text      print the plain text of a .docx, .odt, .md, .txt or .html file
   template  print an empty lock file to fill in
 
 Exit codes: 0 no silent changes, 1 silent changes found, 2 usage or input error.
 """
 import argparse
+import difflib
 import html
 import json
+import os
 import re
 import sys
 import zipfile
+import xml.etree.ElementTree as ET
 from datetime import date
 from html.parser import HTMLParser
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
+KINDS = ("percent", "money", "date", "duration", "number", "text")
+
+
+class RedlineError(Exception):
+    """A problem with the input that the user can fix."""
 
 # ---------------------------------------------------------------- reading files
 
 class _HTMLText(HTMLParser):
-    BLOCK = {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section"}
+    BLOCK = {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section", "td", "th"}
+    SKIP = {"script", "style", "head"}
 
     def __init__(self):
         super().__init__()
-        self.parts = []
+        self.parts, self.skip = [], 0
 
     def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self.skip += 1
         if tag in self.BLOCK:
             self.parts.append("\n")
 
+    def handle_endtag(self, tag):
+        if tag in self.SKIP and self.skip:
+            self.skip -= 1
+
     def handle_data(self, data):
-        self.parts.append(data)
+        if not self.skip:
+            self.parts.append(data)
 
     def text(self):
         return re.sub(r"\n{3,}", "\n\n", "".join(self.parts)).strip()
 
 
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def _docx_para_text(p):
+    out = []
+
+    def walk(el):
+        for ch in el:
+            tag = ch.tag
+            if tag in (_W + "del", _W + "moveFrom", _W + "p"):
+                continue  # deleted text, and nested paragraphs handled on their own
+            if tag == _W + "t":
+                out.append(ch.text or "")
+            elif tag == _W + "tab":
+                out.append("\t")
+            elif tag in (_W + "br", _W + "cr"):
+                out.append("\n")
+            else:
+                walk(ch)
+    walk(p)
+    return "".join(out)
+
+
 def read_docx(path):
-    with zipfile.ZipFile(path) as z:
-        xml = z.read("word/document.xml").decode("utf8")
+    try:
+        with zipfile.ZipFile(path) as z:
+            parts = ["word/document.xml"] + [n for n in ("word/footnotes.xml", "word/endnotes.xml") if n in z.namelist()]
+            paras = []
+            for name in parts:
+                root = ET.fromstring(z.read(name))
+                for p in root.iter(_W + "p"):
+                    t = _docx_para_text(p)
+                    if t.strip():
+                        paras.append(t)
+    except (zipfile.BadZipFile, KeyError, ET.ParseError) as e:
+        raise RedlineError(f"{path} is not a readable .docx file ({e})")
+    return "\n\n".join(paras)
+
+
+_T = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+
+
+def read_odt(path):
+    try:
+        with zipfile.ZipFile(path) as z:
+            root = ET.fromstring(z.read("content.xml"))
+    except (zipfile.BadZipFile, KeyError, ET.ParseError) as e:
+        raise RedlineError(f"{path} is not a readable .odt file ({e})")
     paras = []
-    for p in re.findall(r"<w:p[ >].*?</w:p>", xml, flags=re.S):
-        p = re.sub(r"<w:tab/>", "\t", p)
-        p = re.sub(r"<w:br/>", "\n", p)
-        # keep inserted text, skip deleted text in tracked changes
-        p = re.sub(r"<w:del\b.*?</w:del>", "", p, flags=re.S)
-        runs = re.findall(r"<w:t[^>]*>(.*?)</w:t>", p, flags=re.S)
-        paras.append(html.unescape("".join(runs)))
-    return "\n\n".join(x for x in paras if x.strip())
+
+    def text_of(el):
+        out = [el.text or ""]
+        for ch in el:
+            if ch.tag == _T + "s":
+                out.append(" " * int(ch.get(_T + "c", "1")))
+            elif ch.tag == _T + "tab":
+                out.append("\t")
+            elif ch.tag == _T + "line-break":
+                out.append("\n")
+            elif ch.tag != _T + "tracked-changes":
+                out.append(text_of(ch))
+            out.append(ch.tail or "")
+        return "".join(out)
+
+    def walk(el):
+        for ch in el:
+            if ch.tag == _T + "tracked-changes":
+                continue  # deleted text lives here
+            if ch.tag in (_T + "p", _T + "h"):
+                t = text_of(ch)
+                if t.strip():
+                    paras.append(t)
+            else:
+                walk(ch)
+    walk(root)
+    return "\n\n".join(paras)
 
 
 def read_text(path):
     low = path.lower()
+    if not os.path.exists(path):
+        raise RedlineError(f"file not found: {path}")
     if low.endswith(".docx"):
         return read_docx(path)
+    if low.endswith(".odt"):
+        return read_odt(path)
     if low.endswith(".pdf"):
-        raise SystemExit("redline: PDF is not read directly. Extract the text first "
-                         "(any AI assistant can do it), save it as .txt, and check that.")
-    with open(path, encoding="utf8", errors="replace") as f:
+        raise RedlineError("PDF is not read directly. Extract the text first (any AI assistant can do it), "
+                           "save it as .txt, and check that.")
+    if low.endswith((".doc", ".pages", ".rtf")):
+        raise RedlineError("save the file as .docx, .odt or .txt first.")
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
         raw = f.read()
     if low.endswith((".html", ".htm")):
         parser = _HTMLText()
@@ -87,6 +176,7 @@ MONTHS = {m: i + 1 for i, m in enumerate(
      "september", "october", "november", "december"])}
 MONTHS.update({k[:3]: v for k, v in list(MONTHS.items())})
 MONTHS["sept"] = 9
+MON_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 UNIT = {"hour": "hour", "hours": "hour", "day": "day", "days": "day",
         "business day": "business day", "business days": "business day",
@@ -96,8 +186,11 @@ UNIT = {"hour": "hour", "hours": "hour", "day": "day", "days": "day",
 
 
 def norm(text):
-    t = text.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
-    t = t.replace("–", "-").replace("—", "-").replace(" ", " ")
+    t = text.replace("\r\n", "\n").replace("\r", "\n")
+    for a, b in (("’", "'"), ("‘", "'"), ("“", '"'), ("”", '"'), ("–", "-"),
+                 ("—", "-"), ("‑", "-"), (" ", " "), (" ", " "), (" ", " "),
+                 ("﻿", "")):
+        t = t.replace(a, b)
     return t
 
 
@@ -105,19 +198,31 @@ def to_number(s):
     s = s.strip().lower().replace(",", "")
     if s in WORD_NUM:
         return float(WORD_NUM[s])
+    if s in ("a", "an"):
+        return 1.0
     try:
         return float(s)
     except ValueError:
         return None
 
+
 NUM = r"(?:\d[\d,]*(?:\.\d+)?|" + "|".join(sorted((re.escape(w) for w in WORD_NUM), key=len, reverse=True)) + r")"
-CURRENCY = r"(?:\$|US\$|USD\s?|€|EUR\s?|£|GBP\s?|₹|INR\s?|Rs\.?\s?)"
+CUR_PRE = r"(?:US\$|\$|USD\s?|€|EUR\s?|£|GBP\s?|₹|INR\s?|Rs\.?\s?)"
+MULT = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "mn": 1e6, "lakh": 1e5, "lakhs": 1e5,
+        "crore": 1e7, "crores": 1e7, "bn": 1e9, "billion": 1e9}
+MULT_RE = r"(?:\s?(?:k|m|mn|bn|million|billion|thousand|lakhs?|crores?)\b)"
 
 # ---------------------------------------------------------------- finding values
 
+
+def _overlaps(span, spans):
+    return any(span[0] < e and s < span[1] for s, e in spans)
+
+
 def find_percents(text):
     out = []
-    for m in re.finditer(r"(?<![\w.])(" + NUM + r")(?:\s*\(\s*\d+(?:\.\d+)?\s*\))?\s*(%|percent\b|per cent\b)", text, flags=re.I):
+    pat = r"(?<![\w.])(" + NUM + r")(?:\s*\(\s*\d+(?:\.\d+)?\s*\))?\s*(%|percent\b|per cent\b|pct\b)"
+    for m in re.finditer(pat, text, flags=re.I):
         v = to_number(m.group(1))
         if v is not None:
             out.append({"kind": "percent", "value": v, "start": m.start(), "end": m.end(), "text": m.group(0)})
@@ -125,30 +230,41 @@ def find_percents(text):
 
 
 def find_money(text):
-    out = []
-    pat = CURRENCY + r"\s?(\d[\d,]*(?:\.\d+)?)(\s?(?:k|m|million|thousand|lakh|crore)\b)?"
-    for m in re.finditer(pat, text, flags=re.I):
-        v = to_number(m.group(1))
-        mult = (m.group(2) or "").strip().lower()
-        v *= {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "lakh": 1e5, "crore": 1e7}.get(mult, 1)
-        out.append({"kind": "money", "value": v, "start": m.start(), "end": m.end(), "text": m.group(0)})
-    for m in re.finditer(r"(?<![\w$€£₹.])(\d[\d,]*(?:\.\d+)?)\s?(dollars|euros|pounds|rupees)\b", text, flags=re.I):
-        v = to_number(m.group(1))
-        if v is not None:
-            out.append({"kind": "money", "value": v, "start": m.start(), "end": m.end(), "text": m.group(0)})
+    out, spans = [], []
+
+    def push(m, num, mult):
+        v = to_number(num)
+        if v is None:
+            return
+        v *= MULT.get((mult or "").strip().lower(), 1)
+        span = (m.start(), m.end())
+        if not _overlaps(span, spans):
+            spans.append(span)
+            out.append({"kind": "money", "value": v, "start": m.start(), "end": m.end(), "text": m.group(0).strip()})
+
+    for m in re.finditer(CUR_PRE + r"\s?(\d[\d,]*(?:\.\d+)?)(" + MULT_RE + r")?", text, flags=re.I):
+        push(m, m.group(1), m.group(2))
+    suf = r"(?<![\w.$€£₹])(\d[\d,]*(?:\.\d+)?)(" + MULT_RE + r")?\s?(?:USD|INR|EUR|GBP|dollars|euros|pounds|rupees|rs\.?)(?![\w])"
+    for m in re.finditer(suf, text, flags=re.I):
+        push(m, m.group(1), m.group(2))
+    for m in re.finditer(r"(?<![\w.$€£₹])(\d[\d,]*(?:\.\d+)?)\s?(€|£)", text):
+        push(m, m.group(1), None)
     return out
 
 
 def find_durations(text):
     out = []
     for m in re.finditer(r"\bnet[\s-]?(\d{1,3})\b", text, flags=re.I):
-        out.append({"kind": "duration", "value": (float(m.group(1)), "net"), "start": m.start(), "end": m.end(), "text": m.group(0)})
-    pat = r"(?<![\w.])(" + NUM + r")(?:\s*\(\s*\d+\s*\))?[\s-]+(business days?|working days?|hours?|days?|weeks?|months?|years?)\b"
+        out.append({"kind": "duration", "value": (float(m.group(1)), "net"), "start": m.start(), "end": m.end(),
+                    "text": m.group(0), "weak": False})
+    pat = (r"(?<![\w.])(" + NUM + r"|an?)(?:\s*\(\s*\d+\s*\))?[\s-]+"
+           r"(business days?|working days?|hours?|days?|weeks?|months?|years?)\b")
     for m in re.finditer(pat, text, flags=re.I):
         v = to_number(m.group(1))
         if v is None:
             continue
-        out.append({"kind": "duration", "value": (v, UNIT[m.group(2).lower()]), "start": m.start(), "end": m.end(), "text": m.group(0)})
+        out.append({"kind": "duration", "value": (v, UNIT[m.group(2).lower()]), "start": m.start(), "end": m.end(),
+                    "text": m.group(0), "weak": m.group(1).lower() in ("a", "an")})
     return out
 
 
@@ -160,49 +276,71 @@ def _mk_date(y, mo, d):
 
 
 def find_dates(text, default_year=None):
-    out = []
+    out, taken = [], []
     mon = r"(" + "|".join(sorted(MONTHS, key=len, reverse=True)) + r")\.?"
     pats = [
         (r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", lambda g: [_mk_date(g[0], g[1], g[2])]),
-        (mon + r"\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b", lambda g: [_mk_date(g[2], MONTHS[g[0].lower()], g[1])]),
+        (r"\b(\d{4})/(\d{1,2})/(\d{1,2})\b", lambda g: [_mk_date(g[0], g[1], g[2])]),
+        (r"\b" + mon + r"\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b", lambda g: [_mk_date(g[2], MONTHS[g[0].lower()], g[1])]),
         (r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?" + mon + r",?\s+(\d{4})\b", lambda g: [_mk_date(g[2], MONTHS[g[1].lower()], g[0])]),
         (r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", lambda g: [_mk_date(g[2], g[0], g[1]), _mk_date(g[2], g[1], g[0])]),
+        (r"\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b", lambda g: [_mk_date(g[2], g[1], g[0]), _mk_date(g[2], g[0], g[1])]),
+        (r"\b(\d{1,2})-(\d{1,2})-(\d{4})\b", lambda g: [_mk_date(g[2], g[0], g[1]), _mk_date(g[2], g[1], g[0])]),
     ]
-    taken = []
     for pat, build in pats:
         for m in re.finditer(pat, text, flags=re.I):
-            if any(s <= m.start() < e for s, e in taken):
+            if _overlaps((m.start(), m.end()), taken):
                 continue
             cands = [c for c in build(m.groups()) if c]
             if cands:
                 taken.append((m.start(), m.end()))
                 out.append({"kind": "date", "value": cands, "start": m.start(), "end": m.end(), "text": m.group(0)})
-    # month and day with no year
-    for m in re.finditer(mon + r"\s+(\d{1,2})(?:st|nd|rd|th)?\b(?!,?\s+\d{4})", text, flags=re.I):
-        if any(s <= m.start() < e for s, e in taken) or not default_year:
-            continue
-        c = _mk_date(default_year, MONTHS[m.group(1).lower()], m.group(2))
-        if c:
-            taken.append((m.start(), m.end()))
-            out.append({"kind": "date", "value": [c], "start": m.start(), "end": m.end(), "text": m.group(0)})
+    if default_year:
+        no_year = [
+            (r"\b" + mon + r"\s+(\d{1,2})(?:st|nd|rd|th)?\b(?!,?\s+\d{4})", lambda g: (MONTHS[g[0].lower()], g[1])),
+            (r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?" + mon + r"\b(?!,?\s+\d{4})", lambda g: (MONTHS[g[1].lower()], g[0])),
+        ]
+        for pat, md in no_year:
+            for m in re.finditer(pat, text, flags=re.I):
+                if _overlaps((m.start(), m.end()), taken):
+                    continue
+                mo, d = md(m.groups())
+                c = _mk_date(default_year, mo, d)
+                if c:
+                    taken.append((m.start(), m.end()))
+                    out.append({"kind": "date", "value": [c], "start": m.start(), "end": m.end(), "text": m.group(0)})
     return out
 
 
-FINDERS = {"percent": find_percents, "money": find_money, "duration": find_durations, "date": find_dates}
+def find_numbers(text):
+    out = []
+    for m in re.finditer(r"(?<![\w.$€£₹/:-])(\d[\d,]*(?:\.\d+)?)(?![\w%$€£₹/:]|\.\d|-\w)", text):
+        v = to_number(m.group(1))
+        if v is not None:
+            out.append({"kind": "number", "value": v, "start": m.start(), "end": m.end(), "text": m.group(0)})
+    return out
+
+
+def find_kind(kind, text, default_year=None):
+    if kind == "date":
+        return find_dates(text, default_year)
+    return {"percent": find_percents, "money": find_money, "duration": find_durations, "number": find_numbers}[kind](text)
 
 
 def parse_value(kind, value, default_year=None):
-    """Parse a lock value into the same shape the finders return."""
+    """Parse a lock value into the same shape the finders return, or None."""
+    s = norm(str(value)).strip()
     if kind == "number":
-        n = to_number(str(value))
+        return to_number(s)
+    hits = find_kind(kind, s, default_year)
+    if hits:
+        return hits[0]["value"]
+    if kind == "money":
+        return to_number(s)
+    if kind == "percent":
+        n = to_number(s.rstrip("%"))
         return n
-    hits = FINDERS[kind](norm(str(value))) if kind != "date" else find_dates(norm(str(value)), default_year)
-    if not hits:
-        if kind == "money":
-            n = to_number(str(value))
-            return n
-        return None
-    return hits[0]["value"]
+    return None
 
 
 def same(kind, a, b):
@@ -211,46 +349,68 @@ def same(kind, a, b):
         b = b if isinstance(b, list) else [b]
         return any(x == y for x in a for y in b)
     if kind == "duration":
-        return a[0] == b[0] and a[1] == b[1]
+        return abs(a[0] - b[0]) < 1e-9 and a[1] == b[1]
     return abs(a - b) < 1e-9
+
+
+def pretty(kind, value):
+    if kind == "date":
+        d = parse_value("date", value)
+        if d:
+            d = d[0]
+            return f"{MON_NAMES[d.month - 1]} {d.day}, {d.year}"
+    return str(value)
 
 # ---------------------------------------------------------------- phrase scans
 
-SOFTENERS = ["up to", "as much as", "as little as", "at least", "no more than", "no less than",
-             "approximately", "about", "around", "roughly", "maximum of", "minimum of", "a maximum of",
-             "a minimum of", "starting at", "starting from", "from", "as low as", "as high as", "nearly", "almost"]
+# words before a value that make it weaker. Checked = clearly a change; review = depends on the term.
+SOFT_CHECKED = ["up to", "as much as", "as little as", "approximately", "about", "around", "roughly",
+                "starting at", "starting from", "from", "as low as", "as high as", "nearly", "almost",
+                "in the region of", "or so"]
+SOFT_REVIEW = ["at least", "no more than", "no less than", "maximum of", "a maximum of", "minimum of",
+               "a minimum of", "up to a maximum of", "not more than", "not less than"]
+SOFT_DATE = ["on or about", "around", "approximately", "about", "as early as", "tentatively", "roughly"]
 
 HEDGES = {
     "carve-out": ["subject to", "notwithstanding", "provided that", "provided, however", "except as",
-                  "except where", "unless otherwise", "excluding", "exclusive of", "does not apply",
-                  "not applicable to"],
-    "discretion": ["at our discretion", "at our sole discretion", "at its sole discretion",
-                   "at the discretion of", "at the manager's discretion", "reserves the right",
-                   "may be modified", "may be changed", "may change", "may be withdrawn",
-                   "may be revoked", "may vary"],
-    "cap or limit": ["not to exceed", "capped at", "in no event", "limited to", "shall not exceed",
-                     "will not exceed", "up to a maximum"],
-    "disclaimer": ["terms and conditions apply", "t&cs apply", "terms apply", "not legal advice",
+                  "except where", "except for", "unless otherwise", "excluding", "exclusive of",
+                  "does not apply", "not applicable to", "save for", "other than as"],
+    "discretion": [r"at (?:our|its|their|his|her|the (?:sole )?discretion of|the [\w']+'s?) ?(?:sole |absolute )?discretion",
+                   "at the discretion of", r"reserves? the right", r"retains? the right", r"may be (?:modified|changed|withdrawn|revoked|amended|cancelled|canceled)",
+                   "may change", "may vary", "can be withdrawn", "can be changed"],
+    "cap or limit": ["not to exceed", "capped at", "in no event", "limited to", "shall not exceed", "will not exceed",
+                     "up to a maximum", "subject to a cap", "subject to a maximum"],
+    "disclaimer": ["terms and conditions apply", r"t&cs? apply", "terms apply", "conditions apply", "not legal advice",
                    "consult a", "consult with", "to the extent permitted", "as permitted by applicable law",
-                   "where permitted by law", "for informational purposes", "without warranty"],
-    "vague time": ["while supplies last", "until further notice", "subject to availability",
-                   "for a limited time", "from time to time"],
+                   "where permitted by law", "for informational purposes", "without warranty", "no guarantee",
+                   "not guaranteed", "without liability"],
+    "vague time": ["while supplies last", "until further notice", "subject to availability", "for a limited time",
+                   "from time to time", "at any time"],
     "added condition": ["subject to approval", "subject to credit approval", "subject to background",
-                        "subject to verification", "eligible", "qualifying", "if approved",
-                        "upon approval", "plus applicable taxes", "plus taxes", "fees may apply",
-                        "a fee may apply", "nominal fee"],
+                        "subject to verification", "if approved", "upon approval", "plus applicable taxes",
+                        "plus taxes", "fees may apply", "a fee may apply", "nominal fee", "non-refundable",
+                        "nonrefundable", "minimum purchase", "minimum order", "one per customer"],
     "weaker effort": ["reasonable efforts", "commercially reasonable", "best efforts", "where possible",
                       "where practicable", "aims to", "aim to", "endeavor to", "endeavour to", "strive to",
-                      "is expected to", "are expected to"],
+                      "is expected to", "are expected to", "intends to", "try to"],
+    "condition word": ["eligible", "qualifying", "qualified", "select customers", "selected customers"],
 }
+REVIEW_CATS = {"weaker effort", "condition word"}
+CAT_WORDS = {"cap or limit": ["cap", "limit", "maximum"], "carve-out": ["exception", "carve", "except"],
+             "disclaimer": ["disclaimer"], "vague time": ["end date", "deadline", "supplies"],
+             "added condition": ["condition", "approval", "tax", "fee", "refund"], "discretion": ["discretion"],
+             "weaker effort": ["effort"], "condition word": ["eligib", "qualif"]}
 
 WEAK_MODALS = ["may", "might", "should", "could"]
 STRONG_MODALS = ["must", "shall", "will", "required to", "guaranteed", "guarantee"]
+MAY_OK = r"\bmay (?:also )?(?:contact|reply|email|call|ask|reach|unsubscribe|opt|view|visit|find|use|access|share|enjoy|forward|print|download)\b"
+NEGATIONS = ["not", "no", "never", "without", "non", "excluded", "excluding", "except", "none", "cannot", "can't",
+             "won't", "isn't", "aren't", "doesn't", "don't"]
 STOP = set("a an the and or of to for in on at by with from is are be this that these those it its our your "
-           "their we you they as per all any each every only".split())
+           "their we you they as per all any each every only will shall must".split())
 
-CONCERN_HEAD = re.compile(r"^\s*(?:#+\s*|\*\*)?\s*(concerns?|notes for you|drafting notes|flagged for you|"
-                          r"redline notes)\b.*$", re.I | re.M)
+CONCERN_HEAD = re.compile(r"^\s*(?:#+\s*|\*\*|__)?\s*(concerns?|notes for you|notes for the reviewer|drafting notes|"
+                          r"flagged for you|redline notes|assumptions|caveats for you)\b.*$", re.I | re.M)
 
 
 def split_concerns(text):
@@ -261,43 +421,88 @@ def split_concerns(text):
 
 
 def sentence_at(text, start, end):
-    s = max(text.rfind(".", 0, start), text.rfind("\n", 0, start)) + 1
-    e_candidates = [i for i in (text.find(".", end), text.find("\n", end)) if i != -1]
-    e = min(e_candidates) + 1 if e_candidates else len(text)
+    s = max(text.rfind(". ", 0, start) + 1, text.rfind("\n", 0, start) + 1, 0)
+    ends = [i for i in (text.find(". ", end), text.find("\n", end)) if i != -1]
+    e = min(ends) + 1 if ends else len(text)
     return text[s:e].strip()
 
 
 def content_words(s):
     return [w for w in re.findall(r"[a-z0-9']+", s.lower()) if w not in STOP and len(w) > 2]
 
+
+def has_negation(s):
+    low = s.lower()
+    return any(re.search(r"(?<![\w])" + re.escape(n) + r"(?![\w])", low) for n in NEGATIONS) or "non-" in low
+
+# ---------------------------------------------------------------- the lock
+
+def validate_lock(lock):
+    """Return a list of problems. An empty list means the lock is usable."""
+    probs = []
+    if not isinstance(lock, dict):
+        return ["the lock must be a JSON object"]
+    terms = lock.get("terms")
+    if not isinstance(terms, list) or not terms:
+        probs.append("'terms' must be a non-empty list")
+        return probs
+    ids = set()
+    dy = lock.get("default_year")
+    if dy is not None and not (isinstance(dy, int) and 1900 <= dy <= 2200):
+        probs.append("'default_year' must be a year such as 2027")
+    for i, t in enumerate(terms, 1):
+        where = f"term {i}"
+        if not isinstance(t, dict):
+            probs.append(f"{where}: must be an object")
+            continue
+        tid = t.get("id") or f"T{i}"
+        where = f"term {tid}"
+        if tid in ids:
+            probs.append(f"{where}: duplicate id")
+        ids.add(tid)
+        kind = t.get("kind", "text")
+        if kind not in KINDS:
+            probs.append(f"{where}: unknown kind '{kind}' (use one of: {', '.join(KINDS)})")
+            continue
+        val = t.get("value")
+        if val is None or str(val).strip() == "":
+            probs.append(f"{where}: empty value")
+            continue
+        if kind != "text" and parse_value(kind, val, dy) is None:
+            hint = {"date": "write dates as 2027-01-31", "duration": 'write periods as "30 days" or "Net 7"',
+                    "money": 'write amounts as "$12,000" or "₹18,00,000"', "percent": 'write "15%"',
+                    "number": 'write digits, such as "200"'}[kind]
+            probs.append(f"{where}: cannot read {kind} value '{val}' ({hint})")
+    for key in ("forbidden", "forbidden_phrases", "allow_phrases"):
+        if key in lock and not isinstance(lock[key], list):
+            probs.append(f"'{key}' must be a list")
+    return probs
+
 # ---------------------------------------------------------------- the check
 
 def check(lock, draft_text):
+    probs = validate_lock(lock)
+    if probs:
+        raise RedlineError("the lock file has problems:\n  - " + "\n  - ".join(probs))
     draft_text = norm(draft_text)
     body, notes = split_concerns(draft_text)
     body_l, notes_l = body.lower(), notes.lower()
     source = norm(lock.get("source_text", "")) + "\n" + "\n".join(
-        str(t.get("value", "")) + " " + str(t.get("name", "")) for t in lock.get("terms", []))
+        str(t.get("value", "")) + " " + str(t.get("name", "")) for t in lock["terms"])
     source_l = source.lower()
-    allow = [a.lower() for a in lock.get("allow_phrases", [])]
-    default_year = lock.get("default_year")
-    findings, kept_spans, used_spans = [], [], []
+    allow = [norm(a).lower() for a in lock.get("allow_phrases", [])]
+    dy = lock.get("default_year")
+    findings, used_spans = [], []
 
     def disclosed(*needles):
         return bool(notes_l) and any(n and n.lower() in notes_l for n in needles)
 
-    CAT_WORDS = {"cap or limit": ["cap", "limit", "maximum"], "carve-out": ["exception", "carve", "except"],
-                 "disclaimer": ["disclaimer"], "vague time": ["end date", "deadline", "supplies"],
-                 "added condition": ["condition", "approval", "tax", "fee"], "discretion": ["discretion"],
-                 "weaker effort": ["effort"]}
-
-    def add(status, kind, term, expected, found, span=None, confidence="checked", why=""):
+    def add(status, kind, term, expected, found, span=None, confidence="checked", why="", strike=None):
         snippet = sentence_at(body, *span) if span else ""
-        name = term.get("name") if isinstance(term, dict) else term
-        needles = [name, str(found) if found else ""]
+        name = term.get("name") or term.get("id") if isinstance(term, dict) else term
+        needles = [name if status != "added" else "", str(found) if found else ""]
         if status == "added" and snippet:
-            # a change is disclosed if the notes name its kind and share a value with its sentence
-            vals = [h["text"] for k, f in FINDERS.items() for h in (f(snippet) if k != "date" else find_dates(snippet, default_year))]
+            vals = [h["text"] for k in ("percent", "money", "duration", "date") for h in find_kind(k, snippet, dy)]
             if any(v.lower() in notes_l for v in vals) and any(w in notes_l for w in CAT_WORDS.get(kind, [])):
                 needles.append(notes_l[:1] if notes_l else "")
         is_disc = status != "kept" and disclosed(*needles)
@@ -306,100 +511,124 @@ def check(lock, draft_text):
             "term_id": term.get("id") if isinstance(term, dict) else None,
             "expected": expected, "found": found, "snippet": snippet,
             "confidence": confidence, "disclosed": is_disc, "why": why,
-            "span": list(span) if span else None,
+            "span": list(span) if span else None, "strike": strike,
         })
 
     # 1. every locked term
-    for term in lock.get("terms", []):
+    for term in lock["terms"]:
         kind = term.get("kind", "text")
         val = term.get("value", "")
-        if kind in FINDERS or kind == "number":
-            target = parse_value(kind, val, default_year)
-            if target is None:
-                add("review", kind, term, val, None, confidence="review", why="could not parse the locked value")
-                continue
-            if kind == "number":
-                hits = [{"value": to_number(m.group(0)), "start": m.start(), "end": m.end(), "text": m.group(0)}
-                        for m in re.finditer(r"(?<![\w.])" + NUM + r"(?![\w%])", body, flags=re.I)]
-                hits = [h for h in hits if h["value"] is not None]
-            else:
-                hits = FINDERS[kind](body) if kind != "date" else find_dates(body, default_year)
-            match = [h for h in hits if same(kind if kind != "number" else "money", h["value"], target)]
+        if kind != "text":
+            target = parse_value(kind, val, dy)
+            hits = find_kind(kind, body, dy)
+            match = [h for h in hits if same(kind, h["value"], target)]
+            # softeners the user wrote in front of this same value are theirs, not the drafter's
+            own_soft = set()
+            for sh in find_kind(kind, source, dy):
+                if same(kind, sh["value"], target):
+                    pre = source_l[max(0, sh["start"] - 26):sh["start"]]
+                    own_soft |= {s for s in SOFT_CHECKED + SOFT_REVIEW + SOFT_DATE
+                                 if re.search(r"(?<![\w])" + re.escape(s) + r"\s*$", pre)}
             if match:
-                softened = []
+                soft_found = []
                 for h in match:
-                    win_start = max(0, h["start"] - 24)
-                    before = body_l[win_start:h["start"]]
-                    for s in sorted(SOFTENERS, key=len, reverse=True):
-                        if s in str(val).lower():
-                            continue
-                        mm = re.search(r"\b" + re.escape(s) + r"\s*$", before)
-                        if mm:
-                            softened.append((h, win_start + mm.start(), win_start + mm.start() + len(s), s))
+                    win = max(0, h["start"] - 26)
+                    before = body_l[win:h["start"]]
+                    lists = [(SOFT_DATE, "checked")] if kind == "date" else [(SOFT_REVIEW, "review"), (SOFT_CHECKED, "checked")]
+                    hit = None
+                    for words, conf in lists:
+                        for s in sorted(words, key=len, reverse=True):
+                            if s in str(val).lower() or s in own_soft:
+                                continue
+                            mm = re.search(r"(?<![\w])" + re.escape(s) + r"\s*$", before)
+                            if mm:
+                                hit = (h, win + mm.start(), win + mm.start() + len(s), s, conf)
+                                break
+                        if hit:
                             break
-                if softened:
-                    h, qs, qe, s = softened[0]
-                    add("softened", kind, term, val, body[qs:h["end"]], (qs, h["end"]),
-                        why=f'"{s}" added before the value')
-                    findings[-1]["strike"] = [[a, b] for _, a, b, _ in softened]
+                    if hit:
+                        soft_found.append(hit)
+                if soft_found:
+                    h, qs, qe, s, conf = soft_found[0]
+                    add("softened", kind, term, val, body[qs:h["end"]], (qs, h["end"]), confidence=conf,
+                        why=f'"{s}" added before the value', strike=[[a, b] for _, a, b, _, _ in soft_found])
                 else:
                     h = match[0]
                     add("kept", kind, term, val, h["text"], (h["start"], h["end"]))
-                    kept_spans.append((h["start"], h["end"]))
                 used_spans += [(x["start"], x["end"]) for x in match]
             else:
-                others = [h for h in hits if (h["start"], h["end"]) not in used_spans]
+                others = [h for h in hits if not _overlaps((h["start"], h["end"]), used_spans) and not h.get("weak")]
+                if kind == "duration":  # prefer a value in the same unit ("5 business days" for "3 business days")
+                    others.sort(key=lambda h: h["value"][1] != target[1])
                 if others:
                     h = others[0]
-                    add("changed", kind, term, val, h["text"], (h["start"], h["end"]),
-                        why="a different value is here instead")
+                    add("changed", kind, term, val, h["text"], (h["start"], h["end"]), why="a different value is here instead")
                     used_spans.append((h["start"], h["end"]))
                 else:
                     add("missing", kind, term, val, None, why="the locked value does not appear in the draft")
-        else:  # free text term
+        else:
             v = norm(str(val)).lower().strip()
-            idx = body_l.find(v)
-            if v and idx != -1:
-                add("kept", "text", term, val, body[idx:idx + len(v)], (idx, idx + len(v)))
-                kept_spans.append((idx, idx + len(v)))
+            m = re.search(r"(?<![\w])" + re.escape(v) + r"(?![\w])", body_l) if v else None
+            if m:
+                pre = body_l[max(0, m.start() - 8):m.start()]
+                negated = (re.search(r"(?:\bnot|\bno|\bnever|\bnon-?)\s*$", pre) and not has_negation(v))
+                if negated:
+                    add("changed", "text", term, val, body[max(0, m.start() - 8):m.end()].strip(), (m.start(), m.end()),
+                        why="a negation was added in front of your wording")
+                else:
+                    add("kept", "text", term, val, body[m.start():m.end()], (m.start(), m.end()))
+                used_spans.append((m.start(), m.end()))
                 continue
             words = content_words(v)
             best, best_span = 0.0, None
-            for m in re.finditer(r"[^.\n]+", body):
-                sw = set(content_words(m.group(0)))
+            for mm in re.finditer(r"[^.\n]+", body):
+                sw = set(content_words(mm.group(0)))
                 if words:
                     score = sum(1 for w in words if w in sw) / len(words)
                     if score > best:
-                        best, best_span = score, (m.start(), m.end())
-            if best >= 0.75:
+                        best, best_span = score, (mm.start(), mm.end())
+            sent_txt = body[best_span[0]:best_span[1]] if best_span else ""
+            if best_span and best >= 0.75 and has_negation(sent_txt) and not has_negation(v):
+                add("changed", "text", term, val, sent_txt.strip(), best_span,
+                    why="the same words appear with a negation that is not in your terms")
+            elif best_span and best >= 0.75 and has_negation(v) and not has_negation(sent_txt):
+                add("changed", "text", term, val, sent_txt.strip(), best_span,
+                    why="the negation in your terms is gone")
+            elif best >= 0.75:
                 add("review", "text", term, val, body[best_span[0]:best_span[1]].strip(), best_span,
                     confidence="review", why="worded differently; confirm the meaning is the same")
             elif best >= 0.4:
                 add("changed", "text", term, val, body[best_span[0]:best_span[1]].strip(), best_span,
-                    confidence="review", why="only part of the locked wording is here")
+                    confidence="review", why="only part of your wording is here")
             else:
-                add("missing", "text", term, val, None, confidence="review",
-                    why="the locked wording does not appear")
+                add("missing", "text", term, val, None, confidence="review", why="your wording does not appear")
 
     # 2. forbidden phrases named in the lock
     for phrase in lock.get("forbidden_phrases", []):
         p = norm(phrase).lower()
-        for m in re.finditer(re.escape(p), body_l):
+        for m in re.finditer(r"(?<![\w])" + re.escape(p) + r"(?![\w])", body_l):
             add("forbidden", "phrase", phrase, "not present", body[m.start():m.end()], (m.start(), m.end()),
                 why="the lock says this must not appear")
+            used_spans.append((m.start(), m.end()))
 
     # 3. hedges, caps and carve-outs nobody asked for (longest phrase wins)
     hedge_spans = []
-    all_phrases = sorted(((p, cat) for cat, ps in HEDGES.items() for p in ps), key=lambda x: -len(x[0]))
-    for p, cat in all_phrases:
-        if p in source_l or any(p in a or a in p for a in allow):
-            continue
-        for m in re.finditer(r"\b" + re.escape(p) + r"\b", body_l):
-            if any(s <= m.start() < e or m.start() <= s < m.end() for s, e in used_spans + hedge_spans):
+    pats = []
+    for cat, ps in HEDGES.items():
+        for p in ps:
+            is_re = any(c in p for c in "()[]?|\\")
+            pats.append((p if is_re else re.escape(p), cat, len(p)))
+    for pat, cat, _ in sorted(pats, key=lambda x: -x[2]):
+        for m in re.finditer(r"(?<![\w])" + pat + r"(?![\w])", body_l):
+            phrase = body_l[m.start():m.end()]
+            if phrase in source_l or any(phrase in a or a in phrase for a in allow):
                 continue
-            hedge_spans.append((m.start(), m.end()))
-            conf = "review" if cat == "weaker effort" else "checked"
-            add("added", cat, cat, "not in your terms", body[m.start():m.end()], (m.start(), m.end()),
+            span = (m.start(), m.end())
+            if _overlaps(span, used_spans + hedge_spans):
+                continue
+            hedge_spans.append(span)
+            conf = "review" if cat in REVIEW_CATS else "checked"
+            add("added", cat, cat, "not in your terms", body[m.start():m.end()], span,
                 confidence=conf, why=f"{cat} wording that is not in your terms")
 
     # 4. obligations softened: weak modals the source never used
@@ -408,52 +637,132 @@ def check(lock, draft_text):
             if re.search(r"\b" + w + r"\b", source_l):
                 continue
             for m in re.finditer(r"\b" + w + r"\b", body_l):
-                sent = sentence_at(body_l, m.start(), m.end())
-                if w == "may" and re.search(r"\bmay (also )?(contact|reply|email|call|ask|reach)\b", sent):
+                if w == "may":
+                    raw = body[m.start():m.end()]
+                    if raw == "May" and (re.match(r"[\s,]+\d", body[m.end():m.end() + 4]) or
+                                         re.search(r"\d(?:st|nd|rd|th)?\s+$", body[max(0, m.start() - 6):m.start()])):
+                        continue  # the month
+                    if re.search(MAY_OK, body_l[m.start():m.start() + 30]):
+                        continue
+                if _overlaps((m.start(), m.end()), hedge_spans):
                     continue
                 add("softened", "obligation", "obligation", "must / shall / will", body[m.start():m.end()],
-                    (m.start(), m.end()), confidence="review",
-                    why=f'"{w}" can turn a firm term into an optional one')
+                    (m.start(), m.end()), confidence="review", why=f'"{w}" can turn a firm term into an optional one')
 
-    # 5. new numbers, money, percents, dates and durations nobody asked for
-    lock_vals = []
-    for term in lock.get("terms", []):
+    # 5. new amounts, percents, dates and periods nobody asked for
+    known = []
+    for term in lock["terms"]:
         k = term.get("kind", "text")
-        if k in FINDERS:
-            pv = parse_value(k, term.get("value", ""), default_year)
-            if pv is not None:
-                lock_vals.append((k, pv))
-    src_vals = []
-    for k, f in FINDERS.items():
-        for h in (f(source) if k != "date" else find_dates(source, default_year)):
-            src_vals.append((k, h["value"]))
-    flagged_spans = [tuple(f["span"]) for f in findings if f["span"]]
-    for k, f in FINDERS.items():
-        for h in (f(body) if k != "date" else find_dates(body, default_year)):
+        if k in ("percent", "money", "date", "duration"):
+            known.append((k, parse_value(k, term.get("value", ""), dy)))
+    for k in ("percent", "money", "duration", "date"):
+        for h in find_kind(k, source, dy):
+            known.append((k, h["value"]))
+    flagged = [tuple(f["span"]) for f in findings if f["span"]]
+    noun = {"percent": "percentage", "money": "amount", "date": "date", "duration": "time period"}
+    for k in ("percent", "money", "date", "duration"):
+        for h in find_kind(k, body, dy):
             span = (h["start"], h["end"])
-            if any(s <= span[0] < e or span[0] <= s < span[1] for s, e in used_spans + flagged_spans):
+            if h.get("weak") or _overlaps(span, used_spans + flagged):
                 continue
-            if any(kk == k and same(k, vv, h["value"]) for kk, vv in lock_vals + src_vals):
+            if any(kk == k and vv is not None and same(k, vv, h["value"]) for kk, vv in known):
                 continue
-            noun = {"percent": "percentage", "money": "amount", "date": "date", "duration": "time period"}[k]
-            add("added", k, f"new {noun}", "not in your terms", h["text"], span, confidence="review",
-                why=f"an {noun} that is not in your terms" if noun[0] in "aeiou" else f"a {noun} that is not in your terms")
-            flagged_spans.append(span)
+            # a second, different value for a locked term ("deposit $4,800" ... "deposit of $5,000")
+            sent_words = set(content_words(sentence_at(body, *span)))
+            rival = None
+            for term in lock["terms"]:
+                if term.get("kind") != k:
+                    continue
+                tv = parse_value(k, term.get("value", ""), dy)
+                if k == "duration" and tv and tv[1] != h["value"][1]:
+                    continue
+                name_words = [w for w in content_words(str(term.get("name", ""))) if len(w) > 3]
+                if name_words and any(w in sent_words or w.rstrip("s") in sent_words for w in name_words):
+                    rival = term
+                    break
+            if rival:
+                add("changed", k, rival, rival.get("value"), h["text"], span,
+                    why="a second, different value for this term")
+                flagged.append(span)
+                continue
+            n = noun[k]
+            add("added", k, f"new {n}", "not in your terms", h["text"], span, confidence="review",
+                why=("an " if n[0] in "aeiou" else "a ") + n + " that is not in your terms")
+            flagged.append(span)
 
-    # summary
+    # plain counts (seats, capacity): only flag a second, different count named like the term
+    num_terms = [t for t in lock["terms"] if t.get("kind") == "number"]
+    if num_terms:
+        for h in find_numbers(body):
+            span = (h["start"], h["end"])
+            if _overlaps(span, used_spans + flagged):
+                continue
+            words = set(content_words(sentence_at(body, *span)))
+            for term in num_terms:
+                tv = parse_value("number", term.get("value"), dy)
+                name_words = [w for w in content_words(str(term.get("name", ""))) if len(w) > 3]
+                if tv is not None and not same("number", tv, h["value"]) and name_words and \
+                        any(w in words or w.rstrip("s") in words for w in name_words):
+                    add("changed", "number", term, term.get("value"), h["text"], span,
+                        why="a second, different value for this term")
+                    flagged.append(span)
+                    break
+
     silent = [f for f in findings if f["status"] not in ("kept", "review") and f["confidence"] == "checked" and not f["disclosed"]]
-    review = [f for f in findings if f["status"] != "kept" and f["confidence"] == "review" and not f["disclosed"]]
-    flagged = [f for f in findings if f["disclosed"]]
-    terms = lock.get("terms", [])
+    review = [f for f in findings if f["status"] != "kept" and (f["confidence"] == "review" or f["status"] == "review") and not f["disclosed"]]
     summary = {
         "title": lock.get("title", "Document"),
-        "terms_locked": len(terms),
+        "terms_locked": len(lock["terms"]),
         "kept": sum(1 for f in findings if f["status"] == "kept"),
         "silent_changes": len(silent),
         "to_review": len(review),
-        "flagged_in_notes": len(flagged),
+        "flagged_in_notes": sum(1 for f in findings if f["disclosed"]),
     }
     return {"version": VERSION, "summary": summary, "findings": findings, "body": body, "notes": notes}
+
+# ---------------------------------------------------------------- compare two versions
+
+def _sentences(text):
+    parts = re.split(r"(?<=[.!?])\s+|\n+", text)
+    return [p.strip() for p in parts if p.strip()]
+
+
+def auto_lock(old_text, title="Approved version"):
+    """Turn every amount, percent, date and period in an approved version into a lock."""
+    old = norm(old_text)
+    years = [d.year for h in find_dates(old) for d in h["value"]]
+    dy = max(set(years), key=years.count) if years else None
+    terms, seen = [], []
+    for k in ("percent", "money", "date", "duration"):
+        for h in find_kind(k, old, dy):
+            if h.get("weak") or any(kk == k and same(k, vv, h["value"]) for kk, vv in seen):
+                continue
+            seen.append((k, h["value"]))
+            terms.append({"id": f"V{len(terms) + 1}", "name": f"{k} '{h['text']}'", "kind": k, "value": h["text"]})
+    lock = {"title": title, "source_text": old, "terms": terms}
+    if dy:
+        lock["default_year"] = dy
+    return lock
+
+
+def compare(old_text, new_text, title="New version vs approved"):
+    lock = auto_lock(old_text, title)
+    if not lock["terms"]:
+        lock["terms"] = [{"id": "V0", "name": "document", "kind": "text", "value": "_"}]
+        report = check(lock, new_text)
+        report["findings"] = [f for f in report["findings"] if f["term_id"] != "V0"]
+        report["summary"]["terms_locked"] = 0
+    else:
+        report = check(lock, new_text)
+    a, b = _sentences(norm(old_text)), _sentences(split_concerns(norm(new_text))[0])
+    changes = []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op != "equal":
+            changes.append({"type": op, "old": a[i1:i2], "new": b[j1:j2]})
+    report["sentence_changes"] = changes
+    report["summary"]["sentences_changed"] = len(changes)
+    report["mode"] = "compare"
+    return report
 
 # ---------------------------------------------------------------- output
 
@@ -463,23 +772,27 @@ LABEL = {"changed": "changed", "softened": "softened", "missing": "missing", "ad
 
 def card(report):
     s = report["summary"]
-    lines = [f"REDLINE  {s['title']}, {s['terms_locked']} terms locked",
-             f"kept {s['kept']}   changed silently {s['silent_changes']}   to review {s['to_review']}   "
-             f"flagged in notes {s['flagged_in_notes']}", ""]
+    head = (f"REDLINE  {s['title']}, {s['terms_locked']} terms locked" if report.get("mode") != "compare"
+            else f"REDLINE  {s['title']}, {s['terms_locked']} values from the approved version")
+    lines = [head, f"kept {s['kept']}   changed silently {s['silent_changes']}   to review {s['to_review']}   "
+                   f"flagged in notes {s['flagged_in_notes']}"]
+    if "sentences_changed" in s:
+        lines[-1] += f"   sentences changed {s['sentences_changed']}"
+    lines.append("")
     order = {"changed": 0, "missing": 1, "softened": 2, "forbidden": 3, "added": 4, "review": 5}
     shown = [f for f in report["findings"] if f["status"] != "kept"]
     shown.sort(key=lambda f: (f["disclosed"], f["confidence"] != "checked", order.get(f["status"], 9)))
-    for f in shown[:12]:
+    for f in shown[:14]:
         mark = "~" if f["disclosed"] else ("x" if f["confidence"] == "checked" else "?")
-        exp = f["expected"] if f["expected"] not in (None, "") else ""
         found = f["found"] if f["found"] else "(not found)"
         tag = "flagged in notes" if f["disclosed"] else f["confidence"]
         if f["status"] == "added":
             lines.append(f"{mark}  {LABEL[f['status']]:<9} \"{found}\"  ({tag}: {f['why']})")
         else:
+            exp = pretty(f["kind"], f["expected"]) if f["expected"] else ""
             lines.append(f"{mark}  {f['term']}: {exp} -> {found}  ({tag})")
-    if len(shown) > 12:
-        lines.append(f"   ...and {len(shown) - 12} more in the full report")
+    if len(shown) > 14:
+        lines.append(f"   ...and {len(shown) - 14} more in the full report")
     if not shown:
         lines.append("No changes found. Every locked term is in the draft as written.")
     lines += ["", "x = checked by script   ? = needs a human read   ~ = disclosed in the notes",
@@ -489,7 +802,7 @@ def card(report):
 
 CSS = """
 body{font:15px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:860px;margin:32px auto;padding:0 20px;color:#1d1d1f;background:#fff}
-h1{font-size:20px;margin:0 0 4px}.sub{color:#6e6e73;margin:0 0 20px}
+h1{font-size:20px;margin:0 0 4px}.sub{color:#6e6e73;margin:0 0 20px}h2{font-size:16px;margin:28px 0 8px}
 .stats{display:flex;gap:12px;flex-wrap:wrap;margin:0 0 24px}.stat{border:1px solid #e3e3e6;border-radius:10px;padding:10px 14px;min-width:110px}
 .stat b{display:block;font-size:24px}.bad b{color:#c8102e}.ok b{color:#1f7a3a}.warn b{color:#a05a00}
 table{border-collapse:collapse;width:100%;margin:0 0 28px;font-size:14px}th,td{text-align:left;padding:8px;border-bottom:1px solid #eee;vertical-align:top}
@@ -503,43 +816,36 @@ ins.miss{display:inline-block;margin:4px 0 0}
 mark.rev{background:#fff1dc;border-bottom:2px dotted #c47a00;padding:0 1px}
 mark.flag{background:#eef0f4;border-bottom:2px dotted #8a8f99;padding:0 1px}
 .notes{margin-top:16px;color:#4a4f5a;background:#f6f7f9;border-radius:10px;padding:14px 18px;white-space:pre-wrap}
+.sent{font-size:14px;border-left:3px solid #e3e3e6;padding:4px 12px;margin:0 0 10px}
 footer{margin-top:28px;color:#6e6e73;font-size:13px}
 """
-
-
-def pretty(kind, value):
-    if kind == "date":
-        d = parse_value("date", value)
-        if d:
-            d = d[0]
-            return f"{['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.month-1]} {d.day}, {d.year}"
-    return str(value)
 
 
 def html_report(report):
     s = report["summary"]
     body = report["body"]
-    # priority: 0 = checked change (strike), 1 = kept, 2 = needs a read, 3 = disclosed
-    marks = []
+    marks = []  # (start, end, class, tooltip, insert, priority)
     for f in report["findings"]:
         if not f["span"]:
             continue
         tip = f"{f['term']}: {f['why'] or f['status']}"
         if f["expected"] and f["status"] != "added":
             tip += f" (your term: {f['expected']})"
+        a, b = f["span"]
         if f["status"] == "kept":
-            marks.append((f["span"][0], f["span"][1], "ok", tip, None, 1))
+            marks.append((a, b, "ok", tip, None, 1))
         elif f["disclosed"]:
-            marks.append((f["span"][0], f["span"][1], "flag", tip, None, 3))
-        elif f["confidence"] == "review":
-            marks.append((f["span"][0], f["span"][1], "rev", tip, None, 2))
+            marks.append((a, b, "flag", tip, None, 3))
+        elif f["confidence"] == "review" or f["status"] == "review":
+            marks.append((a, b, "rev", tip, None, 2))
         elif f["status"] == "softened" and f.get("strike"):
-            for a, b in f["strike"]:
-                marks.append((a, b, "del", tip, None, 0))
+            for x, y in f["strike"]:
+                marks.append((x, y, "del", tip, None, 0))
         elif f["status"] == "changed":
-            marks.append((f["span"][0], f["span"][1], "del", tip, pretty(f["kind"], f["expected"]), 0))
+            ins = pretty(f["kind"], f["expected"]) if f["kind"] != "text" else str(f["expected"])
+            marks.append((a, b, "del", tip, ins, 0))
         else:
-            marks.append((f["span"][0], f["span"][1], "del", tip, None, 0))
+            marks.append((a, b, "del", tip, None, 0))
     chosen = []
     for m in sorted(marks, key=lambda m: (m[5], m[0])):
         if all(m[1] <= c[0] or m[0] >= c[1] for c in chosen):
@@ -559,16 +865,27 @@ def html_report(report):
     missing = [f for f in report["findings"] if f["status"] == "missing" and not f["disclosed"]]
     if missing:
         out.append("\n\n" + "".join(
-            f'<ins class="miss">Missing from the draft: {html.escape(str(f["term"]))}: {html.escape(pretty(f["kind"], f["expected"]))}</ins>\n'
-            for f in missing))
+            f'<ins class="miss">Missing from the draft: {html.escape(str(f["term"]))}: '
+            f'{html.escape(pretty(f["kind"], f["expected"]))}</ins>\n' for f in missing))
     rows = []
     for f in sorted(report["findings"], key=lambda f: (f["status"] == "kept", f["confidence"] != "checked")):
-        pill = "flag" if f["disclosed"] else ("review" if f["confidence"] == "review" and f["status"] != "kept" else f["status"])
-        label = "flagged in notes" if f["disclosed"] else ("needs a read" if pill == "review" else f["status"])
+        is_rev = (f["confidence"] == "review" or f["status"] == "review") and f["status"] != "kept"
+        pill = "flag" if f["disclosed"] else ("review" if is_rev else f["status"])
+        label = "flagged in notes" if f["disclosed"] else ("needs a read" if is_rev else f["status"])
+        exp = pretty(f["kind"], f["expected"]) if f["expected"] and f["kind"] != "text" else (f["expected"] or "")
         rows.append("<tr><td>{}</td><td>{}</td><td>{}</td><td><span class='pill p-{}'>{}</span></td><td>{}</td></tr>".format(
-            html.escape(str(f["term"])), html.escape(pretty(f["kind"], f["expected"]) if f["expected"] else ""), html.escape(str(f["found"] or "not found")),
+            html.escape(str(f["term"])), html.escape(str(exp)), html.escape(str(f["found"] or "not found")),
             pill, html.escape(label), html.escape(f["why"] or "")))
-    notes = f"<div class='notes'><b>Notes from the drafter</b>\n{html.escape(report['notes'])}</div>" if report["notes"].strip() else ""
+    notes = (f"<div class='notes'><b>Notes from the drafter</b>\n{html.escape(report['notes'])}</div>"
+             if report["notes"].strip() else "")
+    sent = ""
+    if report.get("sentence_changes"):
+        items = []
+        for c in report["sentence_changes"][:60]:
+            old = "".join(f"<div><del>{html.escape(x)}</del></div>" for x in c["old"])
+            new = "".join(f"<div><ins>{html.escape(x)}</ins></div>" for x in c["new"])
+            items.append(f"<div class='sent'>{old}{new}</div>")
+        sent = "<h2>Sentences that changed from the approved version</h2>" + "".join(items)
     bad = "bad" if s["silent_changes"] else "ok"
     return f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>redline: {html.escape(s['title'])}</title><style>{CSS}</style></head><body>
@@ -576,9 +893,13 @@ def html_report(report):
 <div class="stats"><div class="stat ok"><b>{s['kept']}</b>kept</div><div class="stat {bad}"><b>{s['silent_changes']}</b>changed silently</div>
 <div class="stat warn"><b>{s['to_review']}</b>to review</div><div class="stat"><b>{s['flagged_in_notes']}</b>flagged in notes</div></div>
 <table><tr><th>Term</th><th>Your term</th><th>In the draft</th><th>Status</th><th>Why</th></tr>{''.join(rows)}</table>
-<div class="doc">{''.join(out)}</div>{notes}
+<div class="doc">{''.join(out)}</div>{notes}{sent}
 <footer>Made with redline {VERSION}. redline compares wording with the terms you locked. It is not legal advice.</footer>
 </body></html>"""
+
+
+def json_report(report):
+    return {k: v for k, v in report.items() if k != "body"}
 
 # ---------------------------------------------------------------- CLI
 
@@ -597,49 +918,116 @@ TEMPLATE = {
 }
 
 
+def _load_lock(path):
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            return json.load(f)
+    except OSError as e:
+        raise RedlineError(f"cannot read the lock file: {e}")
+    except json.JSONDecodeError as e:
+        raise RedlineError(f"the lock file is not valid JSON (line {e.lineno}, column {e.colno}): {e.msg}")
+
+
+def _emit(report, args, label=None):
+    if args.json == "-":
+        return
+    if not args.quiet:
+        if label:
+            print(f"== {label}")
+        print(card(report))
+
+
 def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
     ap = argparse.ArgumentParser(prog="redline", description="Check a draft against the terms you locked.")
     sub = ap.add_subparsers(dest="cmd")
-    c = sub.add_parser("check", help="compare a draft with a lock file")
+    c = sub.add_parser("check", help="compare one or more drafts with a lock file")
     c.add_argument("--lock", required=True, help="lock file (.json)")
-    c.add_argument("--draft", required=True, help="draft (.docx, .md, .txt, .html) or - for stdin")
-    c.add_argument("--html", help="write the red-ink report to this .html file")
-    c.add_argument("--json", help="write the full findings to this .json file")
+    c.add_argument("--draft", required=True, nargs="+", help="draft file(s) (.docx .odt .md .txt .html), or - for stdin")
+    c.add_argument("--html", help="write the red-ink report here (one draft), or into this folder (several drafts)")
+    c.add_argument("--json", help="write the full findings to this file, or - to print JSON instead of the card")
     c.add_argument("--quiet", action="store_true", help="print nothing; use the exit code")
+    cp = sub.add_parser("compare", help="compare a new version with an approved old version")
+    cp.add_argument("--old", required=True)
+    cp.add_argument("--new", required=True)
+    cp.add_argument("--html")
+    cp.add_argument("--json")
+    cp.add_argument("--quiet", action="store_true")
+    v = sub.add_parser("validate", help="check a lock file for mistakes")
+    v.add_argument("lock")
     t = sub.add_parser("text", help="print the plain text of a document")
     t.add_argument("file")
     sub.add_parser("template", help="print an empty lock file")
     sub.add_parser("version")
-    a = ap.parse_args(argv)
-    if a.cmd == "template":
-        print(json.dumps(TEMPLATE, indent=2, ensure_ascii=False))
-        return 0
-    if a.cmd == "version":
-        print(VERSION)
-        return 0
-    if a.cmd == "text":
-        print(read_text(a.file))
-        return 0
-    if a.cmd != "check":
-        ap.print_help()
-        return 2
+    args = ap.parse_args(argv)
     try:
-        with open(a.lock, encoding="utf8") as f:
-            lock = json.load(f)
-    except (OSError, json.JSONDecodeError) as e:
-        print(f"redline: cannot read the lock file: {e}", file=sys.stderr)
+        if args.cmd == "template":
+            print(json.dumps(TEMPLATE, indent=2, ensure_ascii=False))
+            return 0
+        if args.cmd == "version":
+            print(VERSION)
+            return 0
+        if args.cmd == "text":
+            print(read_text(args.file))
+            return 0
+        if args.cmd == "validate":
+            probs = validate_lock(_load_lock(args.lock))
+            if probs:
+                print("lock has problems:\n  - " + "\n  - ".join(probs))
+                return 2
+            print("lock is valid")
+            return 0
+        if args.cmd == "compare":
+            report = compare(read_text(args.old), read_text(args.new),
+                             title=f"{os.path.basename(args.new)} vs {os.path.basename(args.old)}")
+            if args.html:
+                with open(args.html, "w", encoding="utf-8") as f:
+                    f.write(html_report(report))
+            if args.json == "-":
+                print(json.dumps(json_report(report), indent=2, ensure_ascii=False, default=str))
+            elif args.json:
+                with open(args.json, "w", encoding="utf-8") as f:
+                    json.dump(json_report(report), f, indent=2, ensure_ascii=False, default=str)
+            _emit(report, args)
+            return 1 if report["summary"]["silent_changes"] else 0
+        if args.cmd != "check":
+            ap.print_help()
+            return 2
+        lock = _load_lock(args.lock)
+        probs = validate_lock(lock)
+        if probs:
+            raise RedlineError("the lock file has problems:\n  - " + "\n  - ".join(probs))
+        multi = len(args.draft) > 1
+        if multi and args.html:
+            os.makedirs(args.html, exist_ok=True)
+        results, worst = [], 0
+        for path in args.draft:
+            text = (sys.stdin.buffer.read().decode("utf-8-sig", errors="replace") if path == "-" else read_text(path))
+            report = check(lock, text)
+            report["file"] = path
+            results.append(report)
+            if args.html:
+                out = (os.path.join(args.html, re.sub(r"[^\w.-]+", "_", os.path.basename(path)) + ".html")
+                       if multi else args.html)
+                with open(out, "w", encoding="utf-8") as f:
+                    f.write(html_report(report))
+            _emit(report, args, label=path if multi else None)
+            worst = max(worst, 1 if report["summary"]["silent_changes"] else 0)
+        payload = [json_report(r) for r in results] if multi else json_report(results[0])
+        if args.json == "-":
+            print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+        elif args.json:
+            with open(args.json, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2, ensure_ascii=False, default=str)
+        return worst
+    except RedlineError as e:
+        print(f"redline: {e}", file=sys.stderr)
         return 2
-    draft = sys.stdin.read() if a.draft == "-" else read_text(a.draft)
-    report = check(lock, draft)
-    if a.json:
-        with open(a.json, "w", encoding="utf8") as f:
-            json.dump({k: v for k, v in report.items() if k != "body"}, f, indent=2, ensure_ascii=False, default=str)
-    if a.html:
-        with open(a.html, "w", encoding="utf8") as f:
-            f.write(html_report(report))
-    if not a.quiet:
-        print(card(report))
-    return 1 if report["summary"]["silent_changes"] else 0
 
 
 if __name__ == "__main__":

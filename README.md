@@ -4,7 +4,7 @@
 
 redline checks a drafted document against the terms you set, and shows every silent change in red: a number or date that moved, a term that went missing, a firm promise made optional, or a condition, cap or disclaimer nobody asked for.
 
-It works on drafts from Claude, ChatGPT, Gemini, or a person. It runs in Claude, Codex, Gemini CLI and ChatGPT as a skill, in any chatbot as a prompt, and on any computer as a script.
+It works on drafts from Claude, ChatGPT, Gemini, or a person. It runs as a skill in Claude, ChatGPT and 10 coding agents (Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI, Windsurf, OpenCode, Cline, Roo Code, Goose), as a rule in any agent that reads AGENTS.md, as a prompt in any chatbot, as a CI check, and on any computer as a script.
 
 ```
 REDLINE  Winter offer email, 4 terms locked
@@ -51,44 +51,89 @@ Changes the drafter explained in a `Concerns` section after the document count a
 
 ## Install
 
-**Claude Code** (plugin):
+### Coding agents
+
+One command, any agent (uses the open [skills](https://github.com/vercel-labs/skills) installer):
 ```
-/plugin marketplace add harsha-vardhan-111/redline
-/plugin install redline@redline
+npx skills add harsha-vardhan-111/redline
 ```
 
-**Claude Code, Codex and Gemini CLI** (one command, macOS or Linux):
+Or clone and run the installer. It finds the agents on your machine and copies the skill into each one's folder (macOS, Linux, Windows; Python 3.8+):
 ```
-git clone https://github.com/harsha-vardhan-111/redline && ./redline/install.sh
+git clone https://github.com/harsha-vardhan-111/redline
+python3 redline/install.py            # every agent found
+python3 redline/install.py --list     # what is found and installed
+python3 redline/install.py --project  # into the current repo, for the whole team
 ```
-This copies the skill to `~/.claude/skills/redline` and `~/.agents/skills/redline` (the folder Codex and Gemini CLI read).
+
+| Agent | Folder the installer uses | Other ways |
+| --- | --- | --- |
+| Claude Code | `~/.claude/skills` | `/plugin marketplace add harsha-vardhan-111/redline` then `/plugin install redline@redline` |
+| Codex | `~/.agents/skills` | `$skill-installer` |
+| Cursor | `~/.cursor/skills` | also reads `~/.claude/skills` and `.agents/skills` |
+| GitHub Copilot (VS Code, CLI) | `~/.copilot/skills` | `gh skill install harsha-vardhan-111/redline redline` |
+| Gemini CLI | `~/.gemini/skills` | `/skills reload` after installing |
+| Windsurf | `~/.codeium/windsurf/skills` | |
+| OpenCode | `~/.config/opencode/skills` | also reads `~/.claude/skills` and `~/.agents/skills` |
+| Cline | `~/.agents/skills` | |
+| Roo Code | `~/.roo/skills` | |
+| Goose | `~/.config/goose/skills` | |
+| Aider, Continue, Zed, others | | paste [`portable/AGENTS-snippet.md`](portable/AGENTS-snippet.md) into `AGENTS.md` or your rules file |
+
+`--project` writes `.agents/skills`, `.claude/skills` and `.github/skills` in a repo, so everyone who clones it gets the skill. `--uninstall` removes it everywhere.
+
+### Chat apps
 
 **Claude app (web, desktop, mobile, and the Word add-in):** download `redline.zip` from Releases, then Customize > Skills > Add > Upload. Turn on code execution in Settings.
 
 **ChatGPT (plans with skills):** Plugins > Skills > Add > Upload from your computer, using the same `redline.zip`.
 
-**Any other chatbot** (free ChatGPT, Custom GPTs, Gemini Gems, Copilot): paste [`portable/redline-prompt.md`](portable/redline-prompt.md) into the instructions box or the chat.
+**Any other chatbot** (free ChatGPT, Custom GPTs, Gemini, Gems, Copilot): paste [`portable/redline-prompt.md`](portable/redline-prompt.md) into the instructions box or the chat.
 
-**No AI at all:** run the script on any document.
+### No AI at all
+
 ```
 python3 skills/redline/scripts/redline.py template > my.lock.json     # fill in your terms
 python3 skills/redline/scripts/redline.py check --lock my.lock.json --draft draft.docx --html report.html
+python3 skills/redline/scripts/redline.py compare --old approved.docx --new draft.docx --html report.html
 ```
-Reads `.docx`, `.md`, `.txt` and `.html`. Python 3.8+, no packages, no network calls.
+Reads `.docx` (ignores tracked deletions, includes text boxes and footnotes), `.odt`, `.md`, `.txt` and `.html`. One file, Python 3.8+, no packages, no network calls. Exit code 0 means every term kept, 1 means silent changes, 2 means a problem with the inputs.
 
 ## Use it
 
 - "Redline this draft against my terms: 15% off, new customers only, ends Jan 31."
 - "Write the offer letter with these terms, then redline it."
 - "Here's what ChatGPT wrote. Did it keep my terms?"
+- "Compare this version with the one legal approved."
 - "Restore my terms."
 
-## Try the examples
+### In a code repo
+
+Coding agents edit documents too: pricing pages, terms of service, privacy policies, SLA and limits docs, READMEs, release notes, email templates, locale files. Put a lock next to any document whose numbers must not move (`docs/pricing.md.redline.json` beside `docs/pricing.md`), then:
+
+- ask the agent "update the pricing page copy, then redline it", or
+- copy [`examples/ci/redline-check.yml`](examples/ci/redline-check.yml) into `.github/workflows/` so every pull request is checked against every lock in the repo, with the red-ink reports attached, or
+- add the [pre-commit hook](examples/ci/pre-commit-config.yaml).
+
+No lock yet? `compare` checks an edit against the last approved version:
+```
+git show main:docs/pricing.md > /tmp/approved.md
+python3 redline.py compare --old /tmp/approved.md --new docs/pricing.md
+```
+
+## Tests
+
+```
+python3 tests/run_tests.py                       # 10 everyday documents
+python3 -m unittest tests.test_unit tests.test_install
+python3 tests/test_generated.py                  # prints a scorecard
+```
 
 `examples/` has 10 everyday documents (offer email, NDA clause, leave policy, refund policy, invoice terms, sales quote, job offer, SLA, lease summary, event notice), each with a lock, a clean draft and a drifted draft.
-```
-python3 tests/run_tests.py
-```
+
+`test_generated.py` builds 360 cases from them. It changes, deletes and softens every term, adds a conflicting second mention, removes or adds a negation and appends 15 kinds of hedge, and each one must be caught. It also rewrites each clean draft in ways that keep the meaning (CRLF line endings, smart quotes, five date formats, "15 percent" for "15%", "USD 4,800" for "$4,800", "thirty (30) days", bold values, a byte order mark, a neutral extra sentence), and none of those may raise an alarm. Eight realistic clean documents (pricing page, API limits, release notes, an invitation, a rupee rental listing and more) must pass with nothing flagged.
+
+Current result: 360 of 360, plus 59 unit and installer tests, on Python 3.8, 3.10 and 3.12. CI runs the same suite on Linux, macOS and Windows.
 
 ## Privacy
 

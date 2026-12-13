@@ -10,7 +10,8 @@ redline compares a draft with the terms the user actually gave, and shows every 
 Use it when the user:
 - asks to check, verify, compare or "redline" a draft against their terms, a term sheet, a brief or an earlier approved version;
 - asks you to draft a document with exact terms (offer, quote, contract clause, policy, job offer, SLA, notice) and wants it to match;
-- pastes a draft from another AI and asks whether it says what they asked for.
+- pastes a draft from another AI and asks whether it says what they asked for;
+- in a code repo, asks whether an edited or generated page still states the agreed values: a pricing page, terms of service, privacy policy, SLA or limits doc, README, release notes, changelog, email template or locale file.
 
 ## Workflow
 
@@ -29,22 +30,35 @@ Follow `references/drafting-rules.md`. In short: write the terms literally, and 
 
 ### 3. Run the check
 
-Save the draft as a file (`.md`, `.txt`, `.html` or `.docx`; for a PDF or pasted text, save the text as `draft.txt`). Then run the script in this skill's `scripts/` folder:
+Save the draft as a file (`.md`, `.txt`, `.html`, `.docx` or `.odt`; for a PDF or pasted text, save the text as `draft.txt`). Then run the script in this skill's `scripts/` folder:
 
 ```
 python3 scripts/redline.py check --lock redline.lock.json --draft draft.md --html redline-report.html --json redline-report.json
 ```
 
-- In Claude Code the folder is `${CLAUDE_SKILL_DIR}`. In the Claude app and ChatGPT the skill folder is in the sandbox, so keep the path relative. In Codex and Gemini CLI use the folder the skill was installed in.
+Other forms:
+- Several drafts at once: repeat `--draft` (or give a glob the shell expands); `--html` then takes a folder.
+- No lock, just an approved old version: `python3 scripts/redline.py compare --old approved.md --new draft.md --html report.html`. Every amount, date, percent and period in the old version is locked automatically, and changed sentences are listed.
+- Machine-readable result: `--json -` prints JSON to stdout. `--quiet` prints nothing and leaves only the exit code.
+- Check a lock before use: `python3 scripts/redline.py validate --lock redline.lock.json`.
+
+Where the script is:
+- Claude Code: `${CLAUDE_SKILL_DIR}/scripts/redline.py`.
+- Claude app and ChatGPT: the skill folder is in the sandbox; keep the path relative.
+- Codex, Cursor, Copilot, Gemini CLI, Windsurf, OpenCode, Cline, Roo, Goose: use the folder this SKILL.md was loaded from (for example `~/.agents/skills/redline/scripts/redline.py`, or `.agents/skills/redline/...` inside a repo). If unsure, search for `redline/scripts/redline.py` under the home folder and the repo.
+- On Windows use `py` or `python` if `python3` is not found.
+
+Notes:
 - The script needs only Python 3.8+ and makes no network calls.
-- Exit code 1 means silent changes were found; that is a result, not an error.
+- Exit codes: 0 no silent changes, 1 silent changes found (a result, not an error), 2 a problem with the inputs (the message says what to fix).
+- In a repo, keep the lock next to the document it guards (for example `docs/pricing.redline.json`) so it can run in CI; see the README.
 - If Python cannot run here, do the same checks by hand (every number, date, percent, amount and duration; softening words; added conditions, caps, carve-outs and disclaimers) and tell the user the script did not run.
 
 ### 4. Review with fresh eyes
 
 The script checks hard facts. Items it marks `?` (review) need a reading for meaning. Follow `references/reviewer.md`.
 
-- Where the platform can start a subagent (Claude Code, Codex, Gemini CLI), give it only the lock and the draft, never the conversation or the drafter's summary.
+- Where the platform can start a subagent (Claude Code, Codex, Cursor, Copilot, Gemini CLI, OpenCode), give it only the lock and the draft, never the conversation or the drafter's summary.
 - Otherwise, do one separate pass that reads only the lock and the draft.
 - Do not ask the drafting model to report its own changes: models under-report their own edits.
 

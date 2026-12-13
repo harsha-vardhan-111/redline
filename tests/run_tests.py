@@ -11,10 +11,10 @@ sys.path.insert(0, os.path.join(ROOT, "skills", "redline", "scripts"))
 import redline  # noqa: E402
 
 failures = 0
-for name in sorted(os.listdir(os.path.join(ROOT, "examples"))):
+NAMES = sorted(n for n in os.listdir(os.path.join(ROOT, "examples"))
+               if os.path.isfile(os.path.join(ROOT, "examples", n, "lock.json")))
+for name in NAMES:
     d = os.path.join(ROOT, "examples", name)
-    if not os.path.isdir(d):
-        continue
     lock = json.load(open(os.path.join(d, "lock.json"), encoding="utf8"))
     exp = json.load(open(os.path.join(d, "expected.json"), encoding="utf8"))
     clean = redline.check(lock, redline.read_text(os.path.join(d, "draft_clean.md")))
@@ -44,6 +44,5 @@ for name in sorted(os.listdir(os.path.join(ROOT, "examples"))):
     for p in problems:
         print("      - " + p)
     failures += bool(problems)
-print("\n%d of %d examples passed" % (len([n for n in os.listdir(os.path.join(ROOT, 'examples'))]) - failures,
-                                     len(os.listdir(os.path.join(ROOT, "examples")))))
+print("\n%d of %d examples passed" % (len(NAMES) - failures, len(NAMES)))
 sys.exit(1 if failures else 0)

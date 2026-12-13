@@ -1,19 +1,11 @@
 #!/usr/bin/env bash
-# Install the redline skill for Claude Code, Codex and Gemini CLI on macOS or Linux.
-#   Claude Code:          ~/.claude/skills/redline
-#   Codex and Gemini CLI: ~/.agents/skills/redline
+# Install redline for every coding agent found on this Mac or Linux machine.
+# Same flags as install.py: --agent NAME, --all, --project, --list, --uninstall, --dry-run
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SRC="$HERE/skills/redline"
-
-for DEST in "$HOME/.claude/skills" "$HOME/.agents/skills"; do
-  mkdir -p "$DEST"
-  rm -rf "$DEST/redline"
-  cp -R "$SRC" "$DEST/redline"
-  echo "installed: $DEST/redline"
-done
-
-echo
-echo "Claude Code: start a new session and ask \"redline this draft against my terms\"."
-echo "Codex:       restart Codex; run /skills to see redline."
-echo "Gemini CLI:  run /skills reload, then /skills list."
+PY="$(command -v python3 || command -v python || true)"
+if [ -z "$PY" ]; then
+  echo "redline needs Python 3.8 or newer. Install it, then run this again." >&2
+  exit 2
+fi
+exec "$PY" "$HERE/install.py" "$@"

@@ -1,0 +1,28 @@
+name: test
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.8", "3.10", "3.12", "3.13"]
+        exclude:
+          - os: macos-latest
+            python: "3.8"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: unit tests
+        run: python -m unittest tests.test_unit tests.test_install -v
+      - name: generated tests (mutations, rewordings, clean corpus)
+        run: python tests/test_generated.py
+      - name: examples
+        run: python tests/run_tests.py
+      - name: installer dry run
+        run: python install.py --all --dry-run
