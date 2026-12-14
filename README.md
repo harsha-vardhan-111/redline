@@ -171,7 +171,7 @@ python3 tests/test_generated.py                  # prints a scorecard
 
 `test_generated.py` builds 360 cases from them. It changes, deletes and softens every term, adds a conflicting second mention, removes or adds a negation and appends 15 kinds of hedge, and each one must be caught. It also rewrites each clean draft in ways that keep the meaning (CRLF line endings, smart quotes, five date formats, "15 percent" for "15%", "USD 4,800" for "$4,800", "thirty (30) days", bold values, a byte order mark, a neutral extra sentence), and none of those may raise an alarm. Eight realistic clean documents (pricing page, API limits, release notes, an invitation, a rupee rental listing and more) must pass with nothing flagged.
 
-The [handwritten suite](tests/test_review.py) adds 22 cases outside the mutation generator. Its detection metrics group violations and review requests together. It also checks each expected exit code. These are regression fixtures, not estimates of accuracy on customer documents.
+The [handwritten suite](tests/test_review.py) adds 28 cases outside the mutation generator. Its detection metrics group violations and review requests together. It also checks each expected exit code. These are regression fixtures, not estimates of accuracy on customer documents.
 
 ## Privacy
 
