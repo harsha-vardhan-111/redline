@@ -1,11 +1,11 @@
 ---
 name: redline
-description: Check a drafted document against the terms you set. Lists every number, date, condition or caveat the draft changed, added or softened. Use for offers, contracts, policies, emails.
+description: Check a drafted document against the terms you set. Flags changes to a number, date, condition or caveat the draft changed, added or softened. Use for offers, contracts, policies, emails.
 ---
 
 # redline
 
-redline compares a draft with the terms the user actually gave, and shows every silent change: a number or date that moved, a term that went missing, a firm term made optional ("must" to "may", "15%" to "up to 15%"), or a condition, cap, carve-out or disclaimer nobody asked for. It works on drafts written by any model or any person.
+redline compares a draft with the terms the user actually gave, and flags possible silent changes: a number or date that moved, a term that went missing, a firm term made optional ("must" to "may", "15%" to "up to 15%"), or a condition, cap, carve-out or disclaimer nobody asked for. It works on drafts written by any model or any person.
 
 Use it when the user:
 - asks to check, verify, compare or "redline" a draft against their terms, a term sheet, a brief or an earlier approved version;
@@ -33,14 +33,14 @@ Follow `references/drafting-rules.md`. In short: write the terms literally, and 
 Save the draft as a file (`.md`, `.txt`, `.html`, `.docx` or `.odt`; for a PDF or pasted text, save the text as `draft.txt`). Then run the script in this skill's `scripts/` folder:
 
 ```
-python3 scripts/redline.py check --lock redline.lock.json --draft draft.md --html redline-report.html --json redline-report.json
+python3 scripts/redline.py check --strict --lock redline.lock.json --draft draft.md --html redline-report.html --json redline-report.json
 ```
 
 Other forms:
-- Several drafts at once: repeat `--draft` (or give a glob the shell expands); `--html` then takes a folder.
-- No lock, just an approved old version: `python3 scripts/redline.py compare --old approved.md --new draft.md --html report.html`. Every amount, date, percent and period in the old version is locked automatically, and changed sentences are listed.
+- Several drafts at once: list the paths after `--draft` (or give a glob the shell expands); `--html` then takes a folder.
+- No lock, just an approved old version: `python3 scripts/redline.py compare --strict --old approved.md --new draft.md --html report.html`. Every amount, date, percent and period in the old version is locked automatically, and changed sentences are listed.
 - Machine-readable result: `--json -` prints JSON to stdout. `--quiet` prints nothing and leaves only the exit code.
-- Check a lock before use: `python3 scripts/redline.py validate --lock redline.lock.json`.
+- Check a lock before use: `python3 scripts/redline.py validate redline.lock.json`.
 
 Where the script is:
 - Claude Code: `${CLAUDE_SKILL_DIR}/scripts/redline.py`.
@@ -50,8 +50,8 @@ Where the script is:
 
 Notes:
 - The script needs only Python 3.8+ and makes no network calls.
-- Exit codes: 0 no silent changes, 1 silent changes found (a result, not an error), 2 a problem with the inputs (the message says what to fix).
-- In a repo, keep the lock next to the document it guards (for example `docs/pricing.redline.json`) so it can run in CI; see the README.
+- Exit codes: 0 no automated blockers, 1 silent change, 2 input error, 3 review or disclosure pending in strict mode. A disclosed change still needs approval.
+- In a repo, keep the lock next to the document it guards (for example `docs/pricing.md.redline.json`) so it can run in CI; see the README.
 - If Python cannot run here, do the same checks by hand (every number, date, percent, amount and duration; softening words; added conditions, caps, carve-outs and disclaimers) and tell the user the script did not run.
 
 ### 4. Review with fresh eyes
@@ -70,7 +70,7 @@ The script checks hard facts. Items it marks `?` (review) need a reading for mea
 
 ### 6. Restore my terms (only when the user asks)
 
-Rewrite only the sentences that changed, back to the locked values. Move any real concern into the `## Concerns` section instead of deleting it. Run the check again and show the new card; it must show 0 silent changes.
+Rewrite only the sentences that changed, back to the locked values. Move any real concern into the `## Concerns` section instead of deleting it. Run the check again and show the new card; show any remaining violations or review items. Never claim that zero findings proves equivalence.
 
 In the Claude for Word add-in, turn on Track Changes first (or ask the user to), so every restored term shows as a tracked change.
 

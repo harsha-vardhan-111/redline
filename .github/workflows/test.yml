@@ -21,10 +21,24 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: unit tests
-        run: python -m unittest tests.test_unit tests.test_install -v
+        run: python -m unittest tests.test_unit tests.test_install tests.test_studio tests.test_review -v
       - name: generated tests (mutations, rewordings, clean corpus)
         run: python tests/test_generated.py
       - name: examples
         run: python tests/run_tests.py
       - name: installer dry run
         run: python install.py --all --dry-run
+  studio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test review and restoration in Chrome
+        run: |
+          python3 studio/server.py --no-browser &
+          studio=$!
+          chromedriver --port=9515 &
+          driver=$!
+          trap 'kill "$studio" "$driver" || true' EXIT
+          curl --retry 8 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9515/status
+          curl --retry 8 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8765/ >/dev/null
+          node tests/browser.cjs

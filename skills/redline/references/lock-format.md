@@ -52,3 +52,9 @@ Tips:
 ```
 
 Run `python3 scripts/redline.py template` to print a blank lock.
+
+### Clause labels
+
+For typed values, use an optional literal `anchor` such as `"anchor": "deposit"` to require a label near the value. Keep the label in the same clause, preferably immediately before the value. An absent anchor fails the check. Text terms use literal matching instead.
+
+The `init` command infers a `context` label. This is a heuristic, so review it and set explicit anchors for important obligations. Name each term distinctly. A note such as “Salary changed from $150,000 to $120,000” explains the change. Mentioning salary alone is insufficient. Review all disclosed changes.

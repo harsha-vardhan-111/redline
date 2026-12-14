@@ -5,6 +5,6 @@ repos:
       - id: redline
         name: redline (locked terms kept)
         language: system
-        entry: python3 tools/redline.py check --lock docs/pricing.md.redline.json --draft docs/pricing.md
-        files: ^docs/pricing\.md$
+        entry: python3 tools/redline.py check --strict --lock docs/pricing.md.redline.json --draft docs/pricing.md
+        files: ^docs/pricing\.md(\.redline\.json)?$
         pass_filenames: false

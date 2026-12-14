@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 from datetime import date
 from html.parser import HTMLParser
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 KINDS = ("percent", "money", "date", "duration", "number", "text")
 
 
@@ -178,7 +178,7 @@ MONTHS.update({k[:3]: v for k, v in list(MONTHS.items())})
 MONTHS["sept"] = 9
 MON_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-UNIT = {"hour": "hour", "hours": "hour", "day": "day", "days": "day",
+UNIT = {"calendar day": "day", "calendar days": "day", "hour": "hour", "hours": "hour", "day": "day", "days": "day",
         "business day": "business day", "business days": "business day",
         "working day": "business day", "working days": "business day",
         "week": "week", "weeks": "week", "month": "month", "months": "month",
@@ -258,7 +258,7 @@ def find_durations(text):
         out.append({"kind": "duration", "value": (float(m.group(1)), "net"), "start": m.start(), "end": m.end(),
                     "text": m.group(0), "weak": False})
     pat = (r"(?<![\w.])(" + NUM + r"|an?)(?:\s*\(\s*\d+\s*\))?[\s-]+"
-           r"(business days?|working days?|hours?|days?|weeks?|months?|years?)\b")
+           r"(business days?|working days?|calendar days?|hours?|days?|weeks?|months?|years?)\b")
     for m in re.finditer(pat, text, flags=re.I):
         v = to_number(m.group(1))
         if v is None:
@@ -446,9 +446,13 @@ def validate_lock(lock):
     if not isinstance(terms, list) or not terms:
         probs.append("'terms' must be a non-empty list")
         return probs
+    for key in ("title", "source_text"):
+        if not isinstance(lock.get(key, ""), str):
+            probs.append(f"{key} must be text")
     ids = set()
     dy = lock.get("default_year")
     if dy is not None and not (isinstance(dy, int) and 1900 <= dy <= 2200):
+        dy = None
         probs.append("'default_year' must be a year such as 2027")
     for i, t in enumerate(terms, 1):
         where = f"term {i}"
@@ -457,15 +461,23 @@ def validate_lock(lock):
             continue
         tid = t.get("id") or f"T{i}"
         where = f"term {tid}"
+        if not isinstance(tid, (str, int)):
+            probs.append(f"{where}: invalid id")
+            continue
+        for key in ("name", "context", "anchor"):
+            if key in t and (not isinstance(t[key], str) or not t[key].strip()):
+                probs.append(f"{where}: {key} must be nonempty text")
         if tid in ids:
             probs.append(f"{where}: duplicate id")
         ids.add(tid)
         kind = t.get("kind", "text")
+        if kind == "text" and t.get("anchor"):
+            probs.append(f"{where}: anchors require a typed value")
         if kind not in KINDS:
             probs.append(f"{where}: unknown kind '{kind}' (use one of: {', '.join(KINDS)})")
             continue
         val = t.get("value")
-        if val is None or str(val).strip() == "":
+        if not isinstance(val, (str, float, int)) or isinstance(val, bool) or str(val).strip() == "":
             probs.append(f"{where}: empty value")
             continue
         if kind != "text" and parse_value(kind, val, dy) is None:
@@ -474,11 +486,131 @@ def validate_lock(lock):
                     "number": 'write digits, such as "200"'}[kind]
             probs.append(f"{where}: cannot read {kind} value '{val}' ({hint})")
     for key in ("forbidden", "forbidden_phrases", "allow_phrases"):
-        if key in lock and not isinstance(lock[key], list):
+        if key in lock and (not isinstance(lock[key], list) or any(not isinstance(x, str) or not x.strip() for x in lock[key])):
             probs.append(f"'{key}' must be a list")
     return probs
 
 # ---------------------------------------------------------------- the check
+
+def currency(value):
+    """Resolve supported currency aliases independently of the numeric amount."""
+    s = str(value).lower()
+    for code, pattern in (("USD", r"\$|usd|dollars"), ("EUR", r"€|eur"),
+                          ("GBP", r"£|gbp|pounds"), ("INR", r"₹|inr|rupees|\brs\b")):
+        if re.search(pattern, s):
+            return code
+    return None
+
+
+def agrees(kind, value, hit, year):
+    unit = currency(value) if kind == "money" else None
+    return (not unit or unit == currency(hit["text"])) and same(
+        kind, parse_value(kind, value, year), hit["value"])
+
+
+def cues(label):
+    return {w.rstrip("s") for w in content_words(label)
+            if w.isalpha() and w not in ("within", "days", "years", "months", "due", "available",
+                                         "hours", "weeks", "business", "calendar", "usd", "inr", "eur", "gbp")}
+
+
+def contexts(body, hits):
+    """Associate labels with nearby values, stopping at punctuation or another value."""
+    end = 0
+    ordered = sorted(hits, key=lambda h: h["start"])
+    for i, hit in enumerate(ordered):
+        before = re.split(r"[.!?;\n]|\band\b", body[end:hit["start"]], flags=re.I)[-1]
+        label = " ".join(before.split()[-8:])
+        end = hit["end"]
+        if not cues(label):
+            limit = ordered[i + 1]["start"] if i + 1 < len(ordered) else len(body)
+            label = re.split(r"[.!?;\n]|\band\b", body[end:limit], flags=re.I)[0][:80]
+        yield hit, label.strip(" \t:*#|,-")
+
+
+def scoped_hits(term, peers, body, hits):
+    """Prefer a distinct clause label. Explicit anchors are mandatory."""
+    anchor = term.get("anchor")
+    if not anchor and len(peers) < 2 and not term.get("context"):
+        return hits
+    labels = list(contexts(body, hits))
+    if anchor:
+        return [h for h, label in labels if re.search(
+            r"(?<!\w)" + re.escape(anchor.strip()) + r"(?!\w)", label, re.I)]
+    # Accept inferred assignments only when every peer has a distinct match.
+    # Generic nouns such as "leave" can appear in several unrelated clauses.
+    assignment = {}
+    occupied = set()
+    for peer in peers:
+        words = cues(peer.get("context") or peer.get("name", ""))
+        for sibling in peers:
+            if sibling is not peer:
+                words -= cues(sibling.get("context") or sibling.get("name", ""))
+        selected = [h for h, label in labels if words & cues(label)]
+        if len(selected) != 1 or selected[0]["start"] in occupied:
+            return hits
+        occupied.add(selected[0]["start"])
+        assignment[id(peer)] = selected
+    return assignment[id(term)]
+
+
+def documented(notes, name, status, kind, expected, found, snippet):
+    """Require evidence in a single statement. A mention is not an approval."""
+    def contains(line, value):
+        return re.search(r"(?<!\w)" + re.escape(str(value).lower()) + r"(?!\w|[.,]\d)", line)
+
+    for line in re.split(r"\n|(?<=[.!?])\s+", notes.lower()):
+        if status == "added":
+            if re.search(r"\b(?:capped|limited|added a cap|set a limit)\b", line):
+                amounts = [h["text"].lower() for h in find_money(snippet)]
+                if kind == "cap or limit" and any(contains(line, v) for v in amounts):
+                    return True
+                if kind == "money" and contains(line, found) and re.search(
+                        r"not to exceed|limited to|cap(?:ped)? at", snippet, re.I):
+                    return True
+            if re.search(r"\b(?:added|inserted|introduced)\b", line) and contains(line, found):
+                return True
+        elif contains(line, name):
+            old = re.escape(str(expected).lower())
+            if status == "missing" and re.search(r"\b(?:removed|deleted|omitted)\b", line) and contains(line, expected):
+                return True
+            if found and re.search(r"(?<!\w)" + old + r"\s*(?:to\b|->|→)\s*" +
+                                   re.escape(str(found).lower()) + r"(?!\w|[.,]\d)", line):
+                return True
+    return False
+
+
+def replacements(report, draft):
+    """Only offer exact, non-overlapping numeric edits. Preserve unrelated text."""
+    if len(norm(draft)) != len(draft):
+        return []
+    edits = []
+    for f in report["findings"]:
+        if (f["status"] != "changed" or f["confidence"] != "checked" or f["disclosed"]
+                or f["kind"] not in ("money", "duration", "percent", "date")
+                or f["why"] != "a different value is here instead" or not f["span"]):
+            continue
+        a, b = f["span"]
+        value = str(f["expected"])
+        if norm(draft[a:b]) != f["found"] or not any(
+                h["text"] == value for h in find_kind(f["kind"], value)):
+            continue
+        if any(other is not f and other["span"] and _overlaps((a, b), [other["span"]])
+               for other in report["findings"]):
+            continue
+        if f.get("bound"):
+            edits.append((a, b, value))
+    return sorted(edits)
+
+
+def decision(report, policy="review"):
+    summary = report["summary"]
+    if summary["silent_changes"]:
+        return 1
+    if policy == "review" and (summary["to_review"] or summary["flagged_in_notes"]):
+        return 3
+    return 0
+
 
 def check(lock, draft_text):
     probs = validate_lock(lock)
@@ -486,7 +618,7 @@ def check(lock, draft_text):
         raise RedlineError("the lock file has problems:\n  - " + "\n  - ".join(probs))
     draft_text = norm(draft_text)
     body, notes = split_concerns(draft_text)
-    body_l, notes_l = body.lower(), notes.lower()
+    body_l = body.lower()
     source = norm(lock.get("source_text", "")) + "\n" + "\n".join(
         str(t.get("value", "")) + " " + str(t.get("name", "")) for t in lock["terms"])
     source_l = source.lower()
@@ -494,18 +626,11 @@ def check(lock, draft_text):
     dy = lock.get("default_year")
     findings, used_spans = [], []
 
-    def disclosed(*needles):
-        return bool(notes_l) and any(n and n.lower() in notes_l for n in needles)
-
     def add(status, kind, term, expected, found, span=None, confidence="checked", why="", strike=None):
         snippet = sentence_at(body, *span) if span else ""
         name = term.get("name") or term.get("id") if isinstance(term, dict) else term
-        needles = [name if status != "added" else "", str(found) if found else ""]
-        if status == "added" and snippet:
-            vals = [h["text"] for k in ("percent", "money", "duration", "date") for h in find_kind(k, snippet, dy)]
-            if any(v.lower() in notes_l for v in vals) and any(w in notes_l for w in CAT_WORDS.get(kind, [])):
-                needles.append(notes_l[:1] if notes_l else "")
-        is_disc = status != "kept" and disclosed(*needles)
+        is_disc = status != "kept" and bool(notes) and documented(
+            notes, name, status, kind, expected, found, snippet)
         findings.append({
             "status": status, "kind": kind, "term": name,
             "term_id": term.get("id") if isinstance(term, dict) else None,
@@ -514,21 +639,66 @@ def check(lock, draft_text):
             "span": list(span) if span else None, "strike": strike,
         })
 
+    # Flag simple actor/object reversals even when the amounts do not move.
+    # Compare complete modal clauses, never infer legal equivalence.
+    def obligations(text):
+        for clause in _sentences(text):
+            modal = re.search(r"\b(must|shall|will|may)\b", clause, re.I)
+            if modal:
+                words = content_words(clause)
+                if len(words) >= 3:
+                    yield clause, words
+
+    original = list(obligations(lock.get("source_text", "")))
+    for clause, words in obligations(body):
+        if any(words == old for _, old in original):
+            continue
+        for before, old in original:
+            if sorted(words) == sorted(old) and words[0] != old[0]:
+                a = body.index(clause)
+                add("review", "text", "Obligation", before, clause, (a, a + len(clause)),
+                    confidence="review", why="word order changed, verify who owes the obligation")
+                break
+
     # 1. every locked term
+    grouped = {}
+    for item in lock["terms"]:
+        grouped.setdefault(item.get("kind", "text"), []).append(item)
+    by_kind = {k: find_kind(k, body, dy) for k in grouped if k != "text"}
     for term in lock["terms"]:
         kind = term.get("kind", "text")
         val = term.get("value", "")
         if kind != "text":
             target = parse_value(kind, val, dy)
-            hits = find_kind(kind, body, dy)
-            match = [h for h in hits if same(kind, h["value"], target)]
+            hits = scoped_hits(term, grouped[kind], body, by_kind[kind])
+            match = [h for h in hits if agrees(kind, val, h, dy)]
+            if term.get("anchor") and not hits:
+                add("missing", kind, term, val, None, why="no value near the required anchor")
+                continue
+            if match and len(grouped[kind]) > 1 and all(
+                    _overlaps((h["start"], h["end"]), used_spans) for h in match):
+                add("review", kind, term, val, None, confidence="review",
+                    why="the only matching evidence already belongs to another term")
+                continue
             # softeners the user wrote in front of this same value are theirs, not the drafter's
             own_soft = set()
             for sh in find_kind(kind, source, dy):
-                if same(kind, sh["value"], target):
+                if agrees(kind, val, sh, dy):
                     pre = source_l[max(0, sh["start"] - 26):sh["start"]]
                     own_soft |= {s for s in SOFT_CHECKED + SOFT_REVIEW + SOFT_DATE
                                  if re.search(r"(?<![\w])" + re.escape(s) + r"\s*$", pre)}
+            if match and len(grouped[kind]) > 1:
+                unused = [h for h in match if not _overlaps((h["start"], h["end"]), used_spans)]
+                if len(unused) > 1 and any(
+                        peer is not term and agrees(kind, peer["value"], unused[0], dy)
+                        for peer in grouped[kind]):
+                    match = unused[:1]
+            if match and term.get("anchor"):
+                for other in hits:
+                    if other not in match and not other.get("weak"):
+                        add("changed", kind, term, val, other["text"], (other["start"], other["end"]),
+                            why="a conflicting value appears under the same label")
+                        used_spans.append((other["start"], other["end"]))
             if match:
                 soft_found = []
                 for h in match:
@@ -563,6 +733,7 @@ def check(lock, draft_text):
                 if others:
                     h = others[0]
                     add("changed", kind, term, val, h["text"], (h["start"], h["end"]), why="a different value is here instead")
+                    findings[-1]["bound"] = hits is not by_kind[kind] and len(hits) == 1
                     used_spans.append((h["start"], h["end"]))
                 else:
                     add("missing", kind, term, val, None, why="the locked value does not appear in the draft")
@@ -708,6 +879,10 @@ def check(lock, draft_text):
                     flagged.append(span)
                     break
 
+    return summarize(lock, findings, body, notes)
+
+
+def summarize(lock, findings, body, notes):
     silent = [f for f in findings if f["status"] not in ("kept", "review") and f["confidence"] == "checked" and not f["disclosed"]]
     review = [f for f in findings if f["status"] != "kept" and (f["confidence"] == "review" or f["status"] == "review") and not f["disclosed"]]
     summary = {
@@ -732,13 +907,17 @@ def auto_lock(old_text, title="Approved version"):
     old = norm(old_text)
     years = [d.year for h in find_dates(old) for d in h["value"]]
     dy = max(set(years), key=years.count) if years else None
-    terms, seen = [], []
+    terms, seen = [], set()
     for k in ("percent", "money", "date", "duration"):
-        for h in find_kind(k, old, dy):
-            if h.get("weak") or any(kk == k and same(k, vv, h["value"]) for kk, vv in seen):
+        for h, label in contexts(old, find_kind(k, old, dy)):
+            key = (k, str(h["value"]), currency(h["text"]), frozenset(cues(label)))
+            if h.get("weak") or key in seen:
                 continue
-            seen.append((k, h["value"]))
-            terms.append({"id": f"V{len(terms) + 1}", "name": f"{k} '{h['text']}'", "kind": k, "value": h["text"]})
+            seen.add(key)
+            term = {"id": f"V{len(terms) + 1}", "name": label or k, "kind": k, "value": h["text"]}
+            if label:
+                term["context"] = label
+            terms.append(term)
     lock = {"title": title, "source_text": old, "terms": terms}
     if dy:
         lock["default_year"] = dy
@@ -746,19 +925,34 @@ def auto_lock(old_text, title="Approved version"):
 
 
 def compare(old_text, new_text, title="New version vs approved"):
-    lock = auto_lock(old_text, title)
+    lock = auto_lock(split_concerns(old_text)[0], title)
     if not lock["terms"]:
+        # Run the general phrase checks even if the approved text has no values.
         lock["terms"] = [{"id": "V0", "name": "document", "kind": "text", "value": "_"}]
         report = check(lock, new_text)
         report["findings"] = [f for f in report["findings"] if f["term_id"] != "V0"]
-        report["summary"]["terms_locked"] = 0
+        lock["terms"] = []
     else:
         report = check(lock, new_text)
-    a, b = _sentences(norm(old_text)), _sentences(split_concerns(norm(new_text))[0])
+    a, b = _sentences(split_concerns(norm(old_text))[0]), _sentences(split_concerns(norm(new_text))[0])
     changes = []
     for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         if op != "equal":
             changes.append({"type": op, "old": a[i1:i2], "new": b[j1:j2]})
+    # Give reviewers the actual clauses, including reversals without numeric changes.
+    for change in changes:
+        before, after = " ".join(change["old"]), " ".join(change["new"])
+        if any(f["term"] == "Obligation" and f["found"] in after for f in report["findings"]):
+            continue
+        if not lock["terms"] or re.search(r"\b(?:must|shall|will|may|cannot|never|not)\b", before + " " + after, re.I):
+            if before and after and sorted(content_words(before)) == sorted(content_words(after)):
+                reason = "word order changed, verify who owes the obligation"
+            else:
+                reason = "confirm the meaning of the edited clause"
+            report["findings"].append({"status": "review", "kind": "text", "term": "Clause",
+                "expected": before, "found": after, "snippet": after, "confidence": "review",
+                "why": reason, "term_id": None, "span": None, "strike": [], "disclosed": False})
+    report = summarize(lock, report["findings"], report["body"], report["notes"])
     report["sentence_changes"] = changes
     report["summary"]["sentences_changed"] = len(changes)
     report["mode"] = "compare"
@@ -794,7 +988,7 @@ def card(report):
     if len(shown) > 14:
         lines.append(f"   ...and {len(shown) - 14} more in the full report")
     if not shown:
-        lines.append("No changes found. Every locked term is in the draft as written.")
+        lines.append("No findings from automated checks. Review meaning separately.")
     lines += ["", "x = checked by script   ? = needs a human read   ~ = disclosed in the notes",
               "redline compares wording with your terms. It is not legal advice."]
     return "\n".join(lines)
@@ -964,8 +1158,50 @@ def main(argv=None):
     t.add_argument("file")
     sub.add_parser("template", help="print an empty lock file")
     sub.add_parser("version")
+    restore = sub.add_parser("restore", help="propose exact replacements in a new text file")
+    restore.add_argument("--lock", required=True)
+    restore.add_argument("--draft", required=True)
+    restore.add_argument("-o", "--output", required=True)
+    init = sub.add_parser("init", help="extract a proposed lock for human review")
+    init.add_argument("approved")
+    init.add_argument("-o", "--output", help="create a new file (default stdout)")
+    for parser in (c, cp):
+        policy = parser.add_mutually_exclusive_group()
+        policy.add_argument("--strict", dest="fail_on", action="store_const", const="review",
+                            help="also stop for review or disclosed changes")
+        policy.add_argument("--fail-on", choices=("critical", "review"), default="critical")
+        parser.set_defaults(fail_on="critical")
     args = ap.parse_args(argv)
     try:
+        if args.cmd == "restore":
+            if not all(path.lower().endswith((".md", ".txt")) for path in (args.draft, args.output)):
+                raise RedlineError("restore requires .txt or .md input and output")
+            lock = _load_lock(args.lock)
+            draft = read_text(args.draft)
+            report = check(lock, draft)
+            proposed = replacements(report, draft)
+            if not proposed:
+                raise RedlineError("no unambiguous numeric replacements available")
+            for a, b, value in reversed(proposed):
+                draft = draft[:a] + value + draft[b:]
+            final = check(lock, draft)
+            with open(args.output, "x", encoding="utf-8") as out:
+                out.write(draft)
+            print(f"Proposed {len(proposed)} edits. Review {args.output} before use.")
+            print(card(final))
+            return decision(final)
+        if args.cmd == "init":
+            proposed = auto_lock(split_concerns(read_text(args.approved))[0], os.path.basename(args.approved))
+            if not proposed["terms"]:
+                raise RedlineError("no recognized values; use template to lock wording manually")
+            data = json.dumps(proposed, indent=2, ensure_ascii=False)
+            if args.output:
+                with open(args.output, "x", encoding="utf-8") as out:
+                    print(data, file=out)
+            else:
+                print(data)
+            print("Review the proposed values and add any missing terms before use.", file=sys.stderr)
+            return 0
         if args.cmd == "template":
             print(json.dumps(TEMPLATE, indent=2, ensure_ascii=False))
             return 0
@@ -994,7 +1230,7 @@ def main(argv=None):
                 with open(args.json, "w", encoding="utf-8") as f:
                     json.dump(json_report(report), f, indent=2, ensure_ascii=False, default=str)
             _emit(report, args)
-            return 1 if report["summary"]["silent_changes"] else 0
+            return decision(report, args.fail_on)
         if args.cmd != "check":
             ap.print_help()
             return 2
@@ -1017,7 +1253,9 @@ def main(argv=None):
                 with open(out, "w", encoding="utf-8") as f:
                     f.write(html_report(report))
             _emit(report, args, label=path if multi else None)
-            worst = max(worst, 1 if report["summary"]["silent_changes"] else 0)
+            code = decision(report, args.fail_on)
+            if code and worst != 1:
+                worst = code
         payload = [json_report(r) for r in results] if multi else json_report(results[0])
         if args.json == "-":
             print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
@@ -1025,7 +1263,7 @@ def main(argv=None):
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(payload, f, indent=2, ensure_ascii=False, default=str)
         return worst
-    except RedlineError as e:
+    except (RedlineError, OSError, UnicodeError) as e:
         print(f"redline: {e}", file=sys.stderr)
         return 2
 
