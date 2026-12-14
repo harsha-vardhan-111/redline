@@ -6,13 +6,16 @@ the Claude app sandbox, Codex, Cursor, Copilot, Gemini CLI, Windsurf, OpenCode,
 or plain Python on macOS, Linux and Windows.
 
 Commands
+  init      extract a proposed lock from an approved document
+  restore   propose contextual numeric edits in a new text file
   check     compare one or more drafts with a lock file
   compare   compare a new version with an approved old version (no lock needed)
   validate  check a lock file for mistakes
   text      print the plain text of a .docx, .odt, .md, .txt or .html file
   template  print an empty lock file to fill in
 
-Exit codes: 0 no silent changes, 1 silent changes found, 2 usage or input error.
+Exit codes: 0 no silent changes, 1 silent changes found, 2 usage or input error,
+3 unresolved review or disclosure under strict policy.
 """
 import argparse
 import difflib
@@ -396,11 +399,6 @@ HEDGES = {
     "condition word": ["eligible", "qualifying", "qualified", "select customers", "selected customers"],
 }
 REVIEW_CATS = {"weaker effort", "condition word"}
-CAT_WORDS = {"cap or limit": ["cap", "limit", "maximum"], "carve-out": ["exception", "carve", "except"],
-             "disclaimer": ["disclaimer"], "vague time": ["end date", "deadline", "supplies"],
-             "added condition": ["condition", "approval", "tax", "fee", "refund"], "discretion": ["discretion"],
-             "weaker effort": ["effort"], "condition word": ["eligib", "qualif"]}
-
 WEAK_MODALS = ["may", "might", "should", "could"]
 STRONG_MODALS = ["must", "shall", "will", "required to", "guaranteed", "guarantee"]
 MAY_OK = r"\bmay (?:also )?(?:contact|reply|email|call|ask|reach|unsubscribe|opt|view|visit|find|use|access|share|enjoy|forward|print|download)\b"
@@ -410,7 +408,7 @@ STOP = set("a an the and or of to for in on at by with from is are be this that 
            "their we you they as per all any each every only will shall must".split())
 
 CONCERN_HEAD = re.compile(r"^\s*(?:#+\s*|\*\*|__)?\s*(concerns?|notes for you|notes for the reviewer|drafting notes|"
-                          r"flagged for you|redline notes|assumptions|caveats for you)\b.*$", re.I | re.M)
+                          r"flagged for you|redline notes|assumptions|caveats for you)[ \t:*_]*$", re.I | re.M)
 
 
 def split_concerns(text):
@@ -528,30 +526,35 @@ def contexts(body, hits):
         yield hit, label.strip(" \t:*#|,-")
 
 
-def scoped_hits(term, peers, body, hits):
-    """Prefer a distinct clause label. Explicit anchors are mandatory."""
-    anchor = term.get("anchor")
-    if not anchor and len(peers) < 2 and not term.get("context"):
-        return hits
-    labels = list(contexts(body, hits))
-    if anchor:
-        return [h for h, label in labels if re.search(
-            r"(?<!\w)" + re.escape(anchor.strip()) + r"(?!\w)", label, re.I)]
-    # Accept inferred assignments only when every peer has a distinct match.
-    # Generic nouns such as "leave" can appear in several unrelated clauses.
-    assignment = {}
+def assignments(peers, body, hits):
+    """Index distinct labels once per value type. Explicit anchors take precedence."""
+    labels = [(h, label, cues(label)) for h, label in contexts(body, hits)]
+    explicit, inferred = {}, {}
+    words = [cues(t.get("context") or t.get("name", "")) for t in peers]
+    counts = {}
+    for group in words:
+        for word in group:
+            counts[word] = counts.get(word, 0) + 1
     occupied = set()
-    for peer in peers:
-        words = cues(peer.get("context") or peer.get("name", ""))
-        for sibling in peers:
-            if sibling is not peer:
-                words -= cues(sibling.get("context") or sibling.get("name", ""))
-        selected = [h for h, label in labels if words & cues(label)]
-        if len(selected) != 1 or selected[0]["start"] in occupied:
-            return hits
-        occupied.add(selected[0]["start"])
-        assignment[id(peer)] = selected
-    return assignment[id(term)]
+    ambiguous = False
+    for term, group in zip(peers, words):
+        anchor = term.get("anchor")
+        if anchor:
+            pattern = re.compile(r"(?<!\w)" + re.escape(anchor.strip()) + r"(?!\w)", re.I)
+            selected = [h for h, label, _ in labels if pattern.search(label)]
+            explicit[id(term)] = selected
+        else:
+            distinctive = {w for w in group if counts[w] == 1}
+            selected = [h for h, _, tokens in labels if distinctive & tokens]
+            if not term.get("context") and (len(peers) == 1 or len(selected) != 1):
+                ambiguous = True
+            inferred[id(term)] = selected
+        if not selected or any(h["start"] in occupied for h in selected):
+            ambiguous = True
+        occupied.update(h["start"] for h in selected)
+    if not ambiguous:
+        explicit.update(inferred)
+    return explicit
 
 
 def documented(notes, name, status, kind, expected, found, snippet):
@@ -665,13 +668,23 @@ def check(lock, draft_text):
     for item in lock["terms"]:
         grouped.setdefault(item.get("kind", "text"), []).append(item)
     by_kind = {k: find_kind(k, body, dy) for k in grouped if k != "text"}
+    bindings = {k: assignments(grouped[k], body, hits) for k, hits in by_kind.items()}
+    source_values = {k: find_kind(k, source, dy) for k in by_kind}
     for term in lock["terms"]:
         kind = term.get("kind", "text")
         val = term.get("value", "")
         if kind != "text":
             target = parse_value(kind, val, dy)
-            hits = scoped_hits(term, grouped[kind], body, by_kind[kind])
+            bound = id(term) in bindings[kind]
+            hits = bindings[kind].get(id(term), by_kind[kind])
             match = [h for h in hits if agrees(kind, val, h, dy)]
+            if match and not bound and term.get("context") and cues(term["context"]):
+                if not any(cues(term["context"]) & cues(label)
+                           for h, label in contexts(body, hits) if h in match):
+                    h = match[0]
+                    add("review", kind, term, val, h["text"], (h["start"], h["end"]),
+                        confidence="review", why="value found under a different or missing label")
+                    continue
             if term.get("anchor") and not hits:
                 add("missing", kind, term, val, None, why="no value near the required anchor")
                 continue
@@ -682,9 +695,10 @@ def check(lock, draft_text):
                 continue
             # softeners the user wrote in front of this same value are theirs, not the drafter's
             own_soft = set()
-            for sh in find_kind(kind, source, dy):
+            for sh in source_values[kind]:
                 if agrees(kind, val, sh, dy):
                     pre = source_l[max(0, sh["start"] - 26):sh["start"]]
+                    pre = re.sub(r"[*_`]", " ", pre)
                     own_soft |= {s for s in SOFT_CHECKED + SOFT_REVIEW + SOFT_DATE
                                  if re.search(r"(?<![\w])" + re.escape(s) + r"\s*$", pre)}
             if match and len(grouped[kind]) > 1:
@@ -693,7 +707,7 @@ def check(lock, draft_text):
                         peer is not term and agrees(kind, peer["value"], unused[0], dy)
                         for peer in grouped[kind]):
                     match = unused[:1]
-            if match and term.get("anchor"):
+            if match and bound:
                 for other in hits:
                     if other not in match and not other.get("weak"):
                         add("changed", kind, term, val, other["text"], (other["start"], other["end"]),
@@ -703,7 +717,7 @@ def check(lock, draft_text):
                 soft_found = []
                 for h in match:
                     win = max(0, h["start"] - 26)
-                    before = body_l[win:h["start"]]
+                    before = re.sub(r"[*_`]", " ", body_l[win:h["start"]])
                     lists = [(SOFT_DATE, "checked")] if kind == "date" else [(SOFT_REVIEW, "review"), (SOFT_CHECKED, "checked")]
                     hit = None
                     for words, conf in lists:
@@ -733,7 +747,7 @@ def check(lock, draft_text):
                 if others:
                     h = others[0]
                     add("changed", kind, term, val, h["text"], (h["start"], h["end"]), why="a different value is here instead")
-                    findings[-1]["bound"] = hits is not by_kind[kind] and len(hits) == 1
+                    findings[-1]["bound"] = bound and len(hits) == 1
                     used_spans.append((h["start"], h["end"]))
                 else:
                     add("missing", kind, term, val, None, why="the locked value does not appear in the draft")
@@ -825,10 +839,11 @@ def check(lock, draft_text):
     for term in lock["terms"]:
         k = term.get("kind", "text")
         if k in ("percent", "money", "date", "duration"):
-            known.append((k, parse_value(k, term.get("value", ""), dy)))
+            value = term.get("value", "")
+            known.append((k, parse_value(k, value, dy), currency(value) if k == "money" else None))
     for k in ("percent", "money", "duration", "date"):
         for h in find_kind(k, source, dy):
-            known.append((k, h["value"]))
+            known.append((k, h["value"], currency(h["text"]) if k == "money" else None))
     flagged = [tuple(f["span"]) for f in findings if f["span"]]
     noun = {"percent": "percentage", "money": "amount", "date": "date", "duration": "time period"}
     for k in ("percent", "money", "date", "duration"):
@@ -836,7 +851,8 @@ def check(lock, draft_text):
             span = (h["start"], h["end"])
             if h.get("weak") or _overlaps(span, used_spans + flagged):
                 continue
-            if any(kk == k and vv is not None and same(k, vv, h["value"]) for kk, vv in known):
+            if any(kk == k and vv is not None and same(k, vv, h["value"])
+                   and (not unit or unit == currency(h["text"])) for kk, vv, unit in known):
                 continue
             # a second, different value for a locked term ("deposit $4,800" ... "deposit of $5,000")
             sent_words = set(content_words(sentence_at(body, *span)))

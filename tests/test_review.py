@@ -36,6 +36,12 @@ CASES = [
     ("Standard text.", "Standard text.", 0),
     ("Fee €500.", "Fee 500 EUR.", 0),
     ("Rate 5%.", "Rate **5%**.", 0),
+    ("Payment $500. Refund $300.", "Payment $500. Refund $300. Payment $300.", 1),
+    ("Rent $300.", "Deposit $300.", 3),
+    ("Rate 5%.", "Rate **up to** 5%.", 1),
+    ("Rate 5%.", "Rate up to **5%**.", 1),
+    ("Rate 5%.", "Rate 5%.\nConcerns about quality require $500.", 3),
+    ("Rate $500.", "Rate $500. Rate €500.", 1),
 ]
 
 
