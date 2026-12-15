@@ -1,6 +1,68 @@
 # Redline
 
-**Unit tests for AI-generated documents.** Lock your terms, then check whether the draft kept them. Run locally with Python 3.8+ and the standard library.
+**Automatic checks for the terms AI agents edit.** Protect a document once. When Codex or Claude Code tries to finish a turn, Redline checks the edited document against its approved values and can request one correction pass. Free, MIT-licensed, local Python 3.8+ and Git. No Redline account or API key.
+
+## Enable automatic checks
+
+Run these commands from your project root. Replace `docs/pricing.md` with an approved document in your Git checkout. Keep the Redline checkout separate and available.
+
+```sh
+git clone https://github.com/harsha-vardhan-111/redline.git ../redline
+python3 ../redline/install.py --hooks --project . --protect docs/pricing.md --dry-run
+python3 ../redline/install.py --hooks --project . --protect docs/pricing.md
+```
+
+1. Inspect the proposed `docs/pricing.md.redline.json`. It contains the source text. Check the extracted values and add any missing wording or anchors. Commit the reviewed lock alongside the approved document. Existing locks are preserved.
+2. Restart your agent and review its project trust and hook prompts. The command above sets up both agents. Add `--agent codex` or `--agent claude-code` to select one. Repeat `--protect` for additional documents.
+3. Ask the agent to edit a protected document. Redline runs when the agent tries to finish. To check the current changes yourself, run `python3 ../redline/skills/redline/scripts/guard.py check`. Add `--all` to scan unchanged pairs, or `--json` for machine-readable findings.
+
+### What happens at the end of a turn?
+
+| Result | Hook behavior |
+| --- | --- |
+| No findings or no protected changes | Finish normally |
+| Confirmed silent change | Ask the agent to correct its own unintended edits once |
+| Uncertain wording or disclosed change | Show a review message |
+| Lock changed, input unreadable or retry exhausted | Show a warning and leave the decision to the user |
+
+The hook is read-only. The agent decides how to respond. Its continuation receives counts and line numbers, without raw document instructions. Redline never stages files or approves a lock automatically. Treat a hook as feedback, not a merge restriction. Use required CI checks for enforcement.
+
+**Scope.** Checks cover changed documents with adjacent locks in the current working tree relative to Git HEAD, including pre-existing edits. Changes already committed before the agent stops need a staged or CI check. The hook does not inspect chat answers, reconstruct arbitrary user instructions or validate application behavior. Only local clients supporting Stop hooks can run this workflow.
+
+The installer merges a command into `.codex/hooks.json` and `.claude/settings.local.json`. It uses absolute paths on your machine. Keep these entries local. Remove them with `python3 ../redline/install.py --hooks --project . --uninstall` from the same Python environment before moving Redline. Uninstall keeps locks, other hooks and skills. See the [Codex](https://developers.openai.com/codex/hooks/) and [Claude Code](https://code.claude.com/docs/en/hooks) hook references for host settings.
+
+### Optional MCP connector
+
+Register the following local stdio server with an MCP client. Replace the example path with the absolute path to your Redline checkout. Clients with other config formats can use the same command and arguments.
+
+```json
+{
+  "mcpServers": {
+    "redline": {
+      "command": "python3",
+      "args": ["-I", "/absolute/path/redline/skills/redline/scripts/mcp_server.py"]
+    }
+  }
+}
+```
+
+The default tools accept inline text. `redline_lock` proposes terms, `redline_compare` compares two versions and `redline_check` checks an explicit lock. Add `"--workspace", "/absolute/path/to/project"` to the args array to enable `redline_workspace` for that checkout. The client cannot supply file paths to these tools. The connector runs on request. Automatic invocation uses the Stop hook above. Data returned to a hosted agent is subject to that agent's privacy policies.
+
+### Optional Git pre-commit check
+
+Use the [pre-commit framework](https://pre-commit.com/) with this repository's `redline` hook. Pin `rev` to a reviewed commit containing `.pre-commit-hooks.yaml`.
+
+```yaml
+repos:
+  - repo: https://github.com/harsha-vardhan-111/redline
+    rev: REPLACE_WITH_REVIEWED_COMMIT_SHA
+    hooks:
+      - id: redline
+```
+
+Run `pre-commit install` in your project. This checks the staged document bytes, even if your working copy differs. A new lock must match the staged file. Changes to committed locks require review and cause a nonzero result. Coordinate intentional lock updates with the owner and your team's approval process. The same manual check is available through `guard.py staged`.
+
+## Example
 
 | Approved | Draft | Finding |
 | --- | --- | --- |
@@ -11,11 +73,10 @@
 
 Both deadlines still appear in the draft. Redline uses nearby labels to catch the swap.
 
-## Try it on your computer
+## Try the optional local review page
 
 ```sh
-git clone https://github.com/harsha-vardhan-111/redline
-cd redline
+cd ../redline
 python3 studio/server.py
 ```
 
@@ -84,7 +145,9 @@ Changes the drafter explained in a `Concerns` section after the document count a
 4. **Show.** A card like the one above, plus a red-ink HTML view of the draft.
 5. **Restore my terms.** Only the changed sentences go back to your values; concerns move to the notes.
 
-## Install
+## Install the skill separately
+
+A skill teaches agents the review workflow. Skill installation alone does not enable hooks.
 
 ### Coding agents
 

@@ -29,7 +29,7 @@ import xml.etree.ElementTree as ET
 from datetime import date
 from html.parser import HTMLParser
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 KINDS = ("percent", "money", "date", "duration", "number", "text")
 
 

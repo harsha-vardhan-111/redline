@@ -1,0 +1,6 @@
+- id: redline
+  name: Redline protected terms
+  entry: skills/redline/scripts/guard.py staged
+  language: script
+  pass_filenames: false
+  always_run: true
