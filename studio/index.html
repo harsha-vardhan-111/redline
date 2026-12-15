@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Redline · Document review</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body><header><div class="wrap bar"><div class="logo"><i></i>redline</div><span class="local">Local session</span></div></header>
+<main class="wrap">
+<div class="bar intro"><div><h1>Review a draft</h1><p>Compare the wording and values against your approved copy.</p></div>
+<div class="tools"><select aria-label="Load example" id="example"><option value="">Load example…</option><option value="0">Payment terms</option><option value="1">Job offer</option><option value="2">Reimbursement</option></select><button id="clear">Clear</button></div></div>
+<div class="pair">
+<section><div class="bar"><label for="old">Approved copy</label><button data-open="old">Open file ↑</button></div><textarea id="old" spellcheck="false" placeholder="Paste the original terms here"></textarea></section>
+<section><div class="bar"><label for="new">Draft</label><button data-open="new">Open file ↑</button></div><textarea id="new" spellcheck="false" placeholder="Paste the new version here"></textarea></section></div>
+<input type="file" id="file" hidden accept=".txt,.md">
+<div class="bar actions"><small>Text or Markdown · 50,000 characters each</small><button id="run" class="primary">Compare drafts →</button></div>
+<p role="status" id="status"></p>
+<div id="result" hidden><div class="bar"><h2 id="title"></h2><div class="tools"><button id="lock">Save lock</button><button id="report">Save report</button><button id="save">Save draft</button></div></div>
+<div id="stats"></div><div id="rows"></div><details><summary>Sentence changes</summary><div id="diff"></div></details></div>
+<footer>Redline 0.4 · Checks run on this computer. Review meaning and any suggested edits before use.</footer>
+</main></body></html>

@@ -1,8 +1,22 @@
 name: test
 on:
   push:
+    branches: [main]
   pull_request:
+permissions:
+  contents: read
 jobs:
+  integrations:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check MCP interoperability and staged file protection
+        run: |
+          python -m pip install "mcp>=1.12,<2" "pre-commit>=4,<5"
+          python tests/integrations.py
   test:
     strategy:
       fail-fast: false
@@ -21,10 +35,24 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: unit tests
-        run: python -m unittest tests.test_unit tests.test_install -v
+        run: python -m unittest tests.test_unit tests.test_install tests.test_studio tests.test_review tests.test_guard tests.test_mcp -v
       - name: generated tests (mutations, rewordings, clean corpus)
         run: python tests/test_generated.py
       - name: examples
         run: python tests/run_tests.py
       - name: installer dry run
         run: python install.py --all --dry-run
+  studio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test review and restoration in Chrome
+        run: |
+          python3 studio/server.py --no-browser &
+          studio=$!
+          chromedriver --port=9515 &
+          driver=$!
+          trap 'kill "$studio" "$driver" || true' EXIT
+          curl --retry 8 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9515/status
+          curl --retry 8 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8765/ >/dev/null
+          node tests/browser.cjs

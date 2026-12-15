@@ -111,7 +111,7 @@ def invariants(lock, clean):
     """Yield (operator, text) that keep the meaning and must not raise alarms."""
     yield "CRLF line endings", clean.replace("\n", "\r\n")
     yield "smart quotes and no-break spaces", clean.replace("'", "’").replace(" ", " ", 3)
-    yield "bold markdown on values", clean
+    yield "indented lines", "\n".join("  " + line for line in clean.split("\n"))
     yield "neutral sentence added", clean.rstrip() + "\n\nThanks for reading. Reply to this email with any questions.\n"
     yield "byte order mark", "﻿" + clean
     for f in DATE_FORMATS:

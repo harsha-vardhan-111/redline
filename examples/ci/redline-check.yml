@@ -1,33 +1,27 @@
-# Copy to .github/workflows/redline-check.yml in your repo.
-# Fails a pull request when a document drifts from its lock file.
-# Every file named <doc>.redline.json is checked against <doc>.
+# Copy into .github/workflows/. Require code owner review of *.redline.json.
 name: redline
-on:
-  pull_request:
-    paths: ["**/*.md", "**/*.html", "**/*.txt", "**/*.docx", "**/*.redline.json"]
+on: pull_request
+permissions:
+  contents: read
 jobs:
-  redline:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: get redline
-        run: curl -fsSL -o /tmp/redline.py https://raw.githubusercontent.com/harsha-vardhan-111/redline/main/skills/redline/scripts/redline.py
-      - name: check every locked document
-        shell: bash
-        run: |
-          status=0
-          mkdir -p redline-reports
-          while IFS= read -r lock; do
-            doc="${lock%.redline.json}"
-            [ -f "$doc" ] || { echo "::error file=$lock::no document at $doc"; status=2; continue; }
-            python /tmp/redline.py check --lock "$lock" --draft "$doc" --html "redline-reports/$(basename "$doc").html" || status=1
-          done < <(git ls-files '*.redline.json')
-          exit $status
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - uses: harsha-vardhan-111/redline@24dde79764b82ae4cb72feea14bfcf3afee282a8
         with:
-          name: redline-reports
-          path: redline-reports
+          fail-on: review
+          base-sha: ${{ github.event.pull_request.base.sha }}
+      # Reports include document text. Enable only for appropriate repositories.
+      # - uses: actions/upload-artifact@v4
+      #   if: always()
+      #   with:
+      #     name: redline-reports
+      #     path: redline-reports/
+      #     retention-days: 3

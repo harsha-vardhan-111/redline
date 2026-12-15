@@ -1,0 +1,17 @@
+name: Redline document checks
+description: Check tracked documents against adjacent term locks with inline annotations
+inputs:
+  fail-on:
+    description: "review stops for unresolved findings, critical stops for silent changes"
+    default: review
+  base-sha:
+    description: "Optional base commit to check for removed or modified locks"
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        REDLINE_POLICY: ${{ inputs.fail-on }}
+        REDLINE_BASE: ${{ inputs.base-sha }}
+      run: python3 -I "$GITHUB_ACTION_PATH/ci/check.py"
