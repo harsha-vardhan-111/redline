@@ -14,7 +14,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: harsha-vardhan-111/redline@6bc76c7c330b344de1c44fade5b8f693501b7e66
+      - uses: harsha-vardhan-111/redline@bf4cad8f1f6e6327cd06f284c5dbb0d6c678fb29
         with:
           fail-on: review
           base-sha: ${{ github.event.pull_request.base.sha }}

@@ -24,11 +24,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         python: ["3.8", "3.10", "3.12", "3.13"]
-        exclude:            # these runners no longer ship Python 3.8; Windows still covers it
-          - os: macos-15
-            python: "3.8"
+        exclude:            # Windows covers Python 3.8
           - os: ubuntu-latest
             python: "3.8"
     runs-on: ${{ matrix.os }}
@@ -45,6 +43,28 @@ jobs:
         run: python tests/run_tests.py
       - name: installer dry run
         run: python install.py --all --dry-run
+  macos:
+    # Acquire one Mac and exercise the same three interpreters in sequence.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: |
+            3.10
+            3.12
+            3.13
+      - name: Check all supported macOS interpreters
+        run: |
+          set -euo pipefail
+          for py in python3.10 python3.12 python3.13; do
+            "$py" --version
+            "$py" -m unittest discover -s tests -v
+            "$py" tests/run_tests.py
+            "$py" install.py --all --dry-run
+          done
   studio:
     runs-on: ubuntu-latest
     steps:
@@ -91,7 +111,7 @@ jobs:
       github.repository == 'harsha-vardhan-111/redline' &&
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       startsWith(github.event.head_commit.message, 'Release Redline v0.4.0 ')
-    needs: [test, studio, integrations, agent-clients]
+    needs: [test, macos, studio, integrations, agent-clients]
     permissions:
       contents: write
     runs-on: ubuntu-latest

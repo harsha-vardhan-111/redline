@@ -55,7 +55,7 @@ Use the [pre-commit framework](https://pre-commit.com/) with this repository's `
 ```yaml
 repos:
   - repo: https://github.com/harsha-vardhan-111/redline
-    rev: 6bc76c7c330b344de1c44fade5b8f693501b7e66
+    rev: bf4cad8f1f6e6327cd06f284c5dbb0d6c678fb29
     hooks:
       - id: redline
 ```
