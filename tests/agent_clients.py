@@ -116,7 +116,7 @@ def run(client, root, server):
     else:
         env.update(ANTHROPIC_BASE_URL=url, ANTHROPIC_API_KEY="test-fixture-only")
         args = ["claude", "-p", "--no-session-persistence", "--strict-mcp-config",
-                "--setting-sources", "project,local", "--tools", "", prompt]
+                "--setting-sources", "project,local", "--tools", "", "--", prompt]
     for text, expected in [("Price $39.", [False, True]), ("Price $29.", [False])]:
         server.calls = []
         page.write_text(text)
