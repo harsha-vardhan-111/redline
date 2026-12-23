@@ -1,30 +1,145 @@
 name: test
 on:
   push:
+    branches: [main]
   pull_request:
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
 jobs:
+  integrations:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Check MCP interoperability and staged file protection
+        run: |
+          python -m pip install "mcp>=1.12,<2" "pre-commit>=4,<5"
+          python tests/integrations.py
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         python: ["3.8", "3.10", "3.12", "3.13"]
-        exclude:            # these runners no longer ship Python 3.8; Windows still covers it
-          - os: macos-latest
-            python: "3.8"
+        exclude:            # Windows covers Python 3.8
           - os: ubuntu-latest
             python: "3.8"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
       - name: unit tests
-        run: python -m unittest tests.test_unit tests.test_install -v
+        run: python -m unittest tests.test_unit tests.test_install tests.test_studio tests.test_review tests.test_guard tests.test_mcp tests.test_release -v
       - name: generated tests (mutations, rewordings, clean corpus)
         run: python tests/test_generated.py
       - name: examples
         run: python tests/run_tests.py
       - name: installer dry run
         run: python install.py --all --dry-run
+  macos:
+    # Acquire one Mac and exercise the same three interpreters in sequence.
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: |
+            3.10
+            3.12
+            3.13
+      - name: Check all supported macOS interpreters
+        run: |
+          set -euo pipefail
+          for py in python3.10 python3.12 python3.13; do
+            "$py" --version
+            "$py" -m unittest discover -s tests -v
+            "$py" tests/run_tests.py
+            "$py" install.py --all --dry-run
+          done
+  studio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test review and restoration in Chrome
+        run: |
+          python3 studio/server.py --no-browser &
+          studio=$!
+          chromedriver --port=9515 &
+          driver=$!
+          trap 'kill "$studio" "$driver" || true' EXIT
+          curl --retry 8 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9515/status
+          curl --retry 8 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8765/ >/dev/null
+          node tests/browser.cjs
+  agent-clients:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - client: claude
+            package: '@anthropic-ai/claude-code@2.1.357'
+          - client: codex
+            package: '@openai/codex@0.180.0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Run installed hooks with a loopback model fixture
+        run: |
+          python -m pip install zstandard
+          npm install --prefix "$RUNNER_TEMP/clients" --no-audit --no-fund "${{ matrix.package }}"
+          export PATH="$RUNNER_TEMP/clients/node_modules/.bin:$PATH"
+          python tests/agent_clients.py "${{ matrix.client }}"
+  publish:
+    if: >-
+      github.repository == 'harsha-vardhan-111/redline' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      startsWith(github.event.head_commit.message, 'Release Redline v0.4.0 ')
+    needs: [test, macos, studio, integrations, agent-clients]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Publish the tested archive and verify the public download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v0.4.0
+          (cd dist && sha256sum redline.zip > SHA256SUMS)
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" dist/redline.zip dist/SHA256SUMS \
+              --target "$GITHUB_SHA" --title "Redline v0.4.0 · Automatic document checks" \
+              --notes-file releases/v0.4.0.md
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          gh release view "$tag" --json url,isDraft,assets --jq '{url, isDraft, assets: [.assets[].name]}'
+          mkdir -p "$RUNNER_TEMP/public"
+          cd "$RUNNER_TEMP/public"
+          for file in redline.zip SHA256SUMS; do
+            curl --retry 6 --retry-all-errors --fail --silent --show-error -L \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$file" -o "$file"
+            cmp "$GITHUB_WORKSPACE/dist/$file" "$file"
+          done
+          sha256sum --check SHA256SUMS
+          unzip -t redline.zip

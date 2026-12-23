@@ -1,5 +1,6 @@
 {
   "name": "redline",
+  "description": "Check draft terms against an approved version or a reviewed lock file.",
   "owner": {
     "name": "Harsha Vardhan",
     "url": "https://github.com/harsha-vardhan-111"
@@ -8,8 +9,8 @@
     {
       "name": "redline",
       "source": "./",
-      "description": "Check a drafted document against the terms you set. Lists every number, date, condition or caveat the draft changed, added or softened.",
-      "version": "0.2.0"
+      "description": "Check a drafted document against the terms you set. Flags changes to a number, date, condition or caveat the draft changed, added or softened.",
+      "version": "0.4.0"
     }
   ]
 }
