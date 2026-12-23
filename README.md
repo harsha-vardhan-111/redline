@@ -2,6 +2,10 @@
 
 **Automatic checks for the terms AI agents edit.** Protect a document once. When Codex or Claude Code tries to finish a turn, Redline checks the edited document against its approved values and can request one correction pass. Free, MIT-licensed, local Python 3.8+ and Git. No Redline account or API key.
 
+[![A six-word ChatGPT headline keeps both dollar amounts. Redline flags the missing card processing fee disclosure for review. Restoring it passes all three checks.](demo/pricing.webp)](demo/)
+
+**[Run the pricing example](demo/)** · The prompt asked for a headline without fine print. The page still needed a disclosure. Redline checked the two amounts and the sentence we explicitly marked as required.
+
 ## Enable automatic checks
 
 Run these commands from your project root. Replace `docs/pricing.md` with an approved document in your Git checkout. Keep the Redline checkout separate and available.
