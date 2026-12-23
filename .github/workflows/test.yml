@@ -45,7 +45,7 @@ jobs:
         run: python install.py --all --dry-run
   macos:
     # Acquire one Mac and exercise the same three interpreters in sequence.
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v6
         with:
