@@ -109,7 +109,7 @@ def scan(root, staged=False, all_files=False):
             # New locks are provisional until committed. Existing approvals come
             # from HEAD even when both the document and lock have changed.
             raw = file_at(root, lock, ref if lock in previous else revision)
-            terms = json.loads(raw.decode("utf-8-sig"))
+            terms = redline.parse_json(raw.decode("utf-8-sig"))
             doc = read_document(path, file_at(root, path, revision))
             if not doc.strip():
                 raise ValueError("empty document")

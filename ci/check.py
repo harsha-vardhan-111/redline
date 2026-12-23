@@ -28,13 +28,18 @@ def main():
     if policy not in ("critical", "review"):
         return 2
     failed = False
+    changes = os.environ.get("REDLINE_LOCK_CHANGES", "block")
+    if changes not in ("block", "warn"):
+        return 2
     if base:
         if not re.fullmatch("[a-f0-9]{40}", base):
             return 2
         for path in git("diff", "--no-renames", "--name-only", "--diff-filter=MDT", "-z", base,
                         "HEAD", "--", "*" + SUFFIX):
             if path:
-                annotate(path, "Approved lock changed. Review its diff and require owner approval.", level="warning")
+                failed |= changes == "block"
+                annotate(path, "Approved lock changed or removed. Review the baseline separately.",
+                         level="error" if changes == "block" else "warning")
     locks = sorted(p for p in git("ls-files", "-z", "--", "*" + SUFFIX) if p)
     if not locks:
         print("::error::No tracked .redline.json locks found")

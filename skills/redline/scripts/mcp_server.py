@@ -124,11 +124,11 @@ def main():
     for line in sys.stdin.buffer:
         request_id = None
         try:
-            msg = json.loads(line.decode("utf-8"))
+            msg = redline.parse_json(line.decode("utf-8"))
             if isinstance(msg, dict) and type(msg.get("id")) in (str, int):
                 request_id = msg["id"]
             reply = session.dispatch(msg)
-        except (ValueError, UnicodeError, RecursionError):
+        except (ValueError, redline.RedlineError, RecursionError):
             reply = error(-32700, "Parse error")
         if reply is not None:
             print(json.dumps({"jsonrpc": "2.0", "id": request_id, **reply}), flush=True)

@@ -20,6 +20,8 @@ for name in NAMES:
     clean = redline.check(lock, redline.read_text(os.path.join(d, "draft_clean.md")))
     drift = redline.check(lock, redline.read_text(os.path.join(d, "draft_drifted.md")))
     problems = []
+    if redline.decision(clean) != 0 or redline.decision(drift) == 0:
+        problems.append("strict mode should clear the clean copy and stop on the drifted draft")
     if clean["summary"]["silent_changes"]:
         problems.append("clean draft: %d silent changes (want 0): %s" % (
             clean["summary"]["silent_changes"],

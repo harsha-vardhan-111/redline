@@ -1,5 +1,6 @@
 {
   "name": "redline",
+  "description": "Check draft terms against an approved version or a reviewed lock file.",
   "owner": {
     "name": "Harsha Vardhan",
     "url": "https://github.com/harsha-vardhan-111"

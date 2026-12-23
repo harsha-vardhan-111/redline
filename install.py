@@ -13,6 +13,8 @@ Works on macOS, Linux and Windows with Python 3.8+. No dependencies.
   python3 install.py --dry-run         print what would happen, change nothing
 """
 import argparse
+import hashlib
+import subprocess
 import os
 import json
 from pathlib import Path
@@ -51,25 +53,75 @@ def present(agent):
     return os.path.isdir(expand(AGENTS[agent][1]))
 
 
+MARKER = ".redline-install.json"
+
+
+def inventory(folder):
+    files = {}
+    for path in folder.rglob("*"):
+        if path.is_symlink():
+            raise ValueError("linked file in skill folder")
+        if path.parent.name == "__pycache__" and path.suffix == ".pyc":
+            continue
+        if path.is_file() and path != folder / MARKER:
+            files[path.relative_to(folder).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return files
+
+
+def managed(dest):
+    marker = dest / MARKER
+    if dest.is_symlink() or marker.is_symlink() or not marker.is_file():
+        return None
+    try:
+        manifest = json.loads(marker.read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict) or manifest.get("skill") != "redline":
+            return None
+        return manifest.get("files") == inventory(dest)
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
 def copy_skill(dest_root, dry):
-    dest = os.path.join(dest_root, NAME)
+    dest = Path(dest_root) / NAME
+    if dest.is_symlink() or any(p.is_symlink() for p in list(dest.parents)[:2]):
+        raise ValueError(f"Refusing a linked skill destination: {dest}")
+    clean = managed(dest) if dest.exists() else True
+    if clean is None:
+        raise ValueError(f"Unrecognized folder, move it aside before installing: {dest}")
     if dry:
         print(f"  would install: {dest}")
-        return dest
-    os.makedirs(dest_root, exist_ok=True)
-    if os.path.isdir(dest):
-        shutil.rmtree(dest)
-    shutil.copytree(SRC, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
+        return str(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as work:
+        staged = Path(work) / "new"
+        shutil.copytree(SRC, staged, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
+        (staged / MARKER).write_text(json.dumps({"skill": NAME, "files": inventory(staged)},
+                                              sort_keys=True) + "\n", encoding="utf-8")
+        prior = None
+        if dest.exists():
+            prior = Path(tempfile.mkdtemp(prefix=".redline-backup-", dir=dest.parent)) / NAME
+            dest.rename(prior)
+        try:
+            staged.rename(dest)
+        except OSError:
+            if prior is not None:
+                prior.rename(dest)
+            raise
+        if prior is not None:
+            if clean and managed(prior):
+                shutil.rmtree(prior.parent)
+            else:
+                print(f"  saved modified copy: {prior}")
     print(f"  installed: {dest}")
-    return dest
+    return str(dest)
 
 
 def remove_skill(dest_root, dry):
-    dest = os.path.join(dest_root, NAME)
-    if not os.path.isdir(dest):
+    dest = Path(dest_root) / NAME
+    if not dest.exists():
         return False
-    if not os.path.isfile(os.path.join(dest, "SKILL.md")):
-        print(f"  skipped (not a skill folder): {dest}")
+    if any(p.is_symlink() for p in list(dest.parents)[:2]) or not managed(dest):
+        print(f"  skipped (unrecognized or modified skill): {dest}")
         return False
     print(f"  {'would remove' if dry else 'removed'}: {dest}")
     if not dry:
@@ -98,22 +150,29 @@ def propose_locks(project, files, dry):
     import guard
     root = Path(project).resolve()
     proposals = {}
-    for name in files:
+    for name in dict.fromkeys(files):
         path = root / name
         if Path(name).anchor or ".." in Path(name).parts:
             raise ValueError("--protect takes a path relative to the project root")
         dest = Path(str(path) + guard.SUFFIX)
-        if dest.exists() or dest.is_symlink():
-            if dest.is_symlink() or dest.resolve() != dest or not dest.is_file():
-                raise ValueError("unsafe lock destination")
-            print(f"Keeping existing lock {dest}")
-            continue
+        for relative in (name, name + guard.SUFFIX):
+            ignored = subprocess.run(["git", "check-ignore", "-q", "--", relative], cwd=root, timeout=10)
+            if ignored.returncode != 1:
+                raise ValueError(f"Cannot protect ignored or invalid Git path: {relative}")
         try:
             text = guard.read_document(name, guard.file_at(root, name, None))
+            if dest.exists() or dest.is_symlink():
+                if dest.is_symlink() or dest.resolve() != dest or not dest.is_file():
+                    raise ValueError("unsafe lock destination")
+                guard.redline.check(guard.redline._load_lock(str(dest)), text)
+                print(f"Keeping existing lock {dest}")
+                continue
+            body = guard.redline.split_concerns(text)[0]
+            lock = guard.redline.auto_lock(body, path.name)
+            if lock["terms"] and guard.redline.validate_lock(lock):
+                raise ValueError(f"Cannot create valid terms for {name}")
         except guard.redline.RedlineError as exc:
-            raise ValueError(f"Cannot parse {name}") from exc
-        body = guard.redline.split_concerns(text)[0]
-        lock = guard.redline.auto_lock(body, path.name)
+            raise ValueError(f"Cannot parse document or lock for {name}: {exc}") from exc
         if not lock["terms"]:
             raise ValueError(f"No supported values in {name}. Use the template command to lock wording.")
         proposals[dest] = lock
@@ -133,6 +192,8 @@ def configure_hooks(project, agents, uninstall, dry, protect):
         raise ValueError("--project must point to a Git checkout root")
     if set(agents) - HOOK_CONFIGS.keys():
         raise ValueError("--hooks supports codex and claude-code")
+    sys.path.insert(0, os.path.join(SRC, "scripts"))
+    import redline
     command = hook_command()
     edits = []
     for agent in dict.fromkeys(agents):
@@ -140,7 +201,10 @@ def configure_hooks(project, agents, uninstall, dry, protect):
         if path.resolve() != path or path.is_symlink():
             raise ValueError(f"refusing a linked config path: {path}")
         original = path.read_bytes() if path.exists() else None
-        config = json.loads(original.decode("utf-8-sig")) if original is not None else {}
+        try:
+            config = redline.parse_json(original.decode("utf-8-sig")) if original is not None else {}
+        except redline.RedlineError as exc:
+            raise ValueError(f"Invalid JSON in {path}") from exc
         if not isinstance(config, dict) or not isinstance(config.get("hooks", {}), dict):
             raise ValueError(f"invalid configuration in {path}")
         hooks = config.setdefault("hooks", {})
@@ -189,7 +253,7 @@ def configure_hooks(project, agents, uninstall, dry, protect):
         print("Keep this checkout available. Restart your agent and review its project trust prompts.")
 
 
-def main(argv=None):
+def _main(argv=None):
     ap = argparse.ArgumentParser(description="Install the redline skill for coding agents.")
     ap.add_argument("--agent", action="append", choices=sorted(AGENTS), help="install for this agent only")
     ap.add_argument("--all", action="store_true", help="every known user folder, even for agents not found")
@@ -224,6 +288,8 @@ def main(argv=None):
             print(f"{ag:<13} {'yes' if present(ag) else '-':<6} {'yes' if inst else '-':<10} {folder}")
         return 0
 
+    if a.project and a.agent:
+        ap.error("--agent can select project hooks but not project skill folders")
     if a.project:
         roots = [os.path.join(os.path.abspath(a.project), d) for d in PROJECT_DIRS]
         print(f"project: {os.path.abspath(a.project)}")
@@ -237,7 +303,8 @@ def main(argv=None):
     if a.uninstall:
         seen = set()
         n = 0
-        for folder, _, _ in AGENTS.values():
+        for ag in a.agent or AGENTS:
+            folder = AGENTS[ag][0]
             f = expand(folder)
             if f not in seen:
                 seen.add(f)
@@ -272,6 +339,14 @@ def main(argv=None):
     print("\nNeeds Python 3.8+ on the machine the agent runs commands on. Try it:"
           f"\n  python3 {os.path.join(expand(AGENTS[targets[0]][0]), NAME, 'scripts', 'redline.py')} version")
     return 0
+
+
+def main(argv=None):
+    try:
+        return _main(argv)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"Redline: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
