@@ -56,3 +56,30 @@ jobs:
           curl --retry 8 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9515/status
           curl --retry 8 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8765/ >/dev/null
           node tests/browser.cjs
+  agent-clients:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - client: claude
+            package: '@anthropic-ai/claude-code'
+          - client: codex
+            package: '@openai/codex'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run installed hooks with a loopback model fixture
+        run: |
+          python -m pip install zstandard
+          npm install --prefix "$RUNNER_TEMP/clients" --no-audit --no-fund "${{ matrix.package }}"
+          export PATH="$RUNNER_TEMP/clients/node_modules/.bin:$PATH"
+          python tests/agent_clients.py "${{ matrix.client }}"
