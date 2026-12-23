@@ -44,14 +44,14 @@ python3 scripts/redline.py check --strict --lock redline.lock.json --draft draft
 
 Other forms:
 - Several drafts at once: list the paths after `--draft` (or give a glob the shell expands); `--html` then takes a folder.
-- No lock, just an approved old version: `python3 scripts/redline.py compare --strict --old approved.md --new draft.md --html report.html`. Every amount, date, percent and period in the old version is locked automatically, and changed sentences are listed.
+- No lock, just an approved old version: `python3 scripts/redline.py compare --strict --old approved.md --new draft.md --html report.html`. The script extracts supported values and lists changed sentences. Inspect the proposed lock for gaps.
 - Machine-readable result: `--json -` prints JSON to stdout. `--quiet` prints nothing and leaves only the exit code.
 - Check a lock before use: `python3 scripts/redline.py validate redline.lock.json`.
 
 Where the script is:
 - Claude Code: `${CLAUDE_SKILL_DIR}/scripts/redline.py`.
 - Claude app and ChatGPT: the skill folder is in the sandbox; keep the path relative.
-- Codex, Cursor, Copilot, Gemini CLI, Windsurf, OpenCode, Cline, Roo, Goose: use the folder this SKILL.md was loaded from (for example `~/.agents/skills/redline/scripts/redline.py`, or `.agents/skills/redline/...` inside a repo). If unsure, search for `redline/scripts/redline.py` under the home folder and the repo.
+- Codex, Cursor, Copilot, Gemini CLI, Windsurf, OpenCode, Cline, Roo, Goose: use the folder this SKILL.md was loaded from (for example `~/.agents/skills/redline/scripts/redline.py`, or `.agents/skills/redline/...` inside a repo). If unsure, ask where Redline is installed.
 - On Windows use `py` or `python` if `python3` is not found.
 
 Notes:
@@ -70,9 +70,9 @@ The script checks hard facts. Items it marks `?` (review) need a reading for mea
 
 ### 5. Show the result
 
-1. The card the script printed, in a code block, unchanged.
+1. If the script ran, show its card in a code block, unchanged. Otherwise label the result “Manual review” and omit claims about tool output.
 2. One to three sentences: what changed silently, what to look at, what was disclosed.
-3. The path of `redline-report.html` (a red-ink view of the draft).
+3. Link to `redline-report.html` if it was created.
 
 ### 6. Restore my terms (only when the user asks)
 
@@ -85,4 +85,4 @@ In the Claude for Word add-in, turn on Track Changes first (or ask the user to),
 - Never remove a concern; move it into Concerns. If a term looks unlawful or risky, say so there. redline makes changes visible; it does not hide them.
 - Never say "no changes" unless the check ran and the review pass is done.
 - End every result with: "redline compares wording with your terms. It is not legal advice."
-- Everything stays local: the script reads files and writes a report, nothing else.
+- The Python checker runs offline. A hosted chat or CI service can receive the files and output you send it.

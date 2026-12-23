@@ -67,9 +67,9 @@ jobs:
       matrix:
         include:
           - client: claude
-            package: '@anthropic-ai/claude-code'
+            package: '@anthropic-ai/claude-code@2.1.357'
           - client: codex
-            package: '@openai/codex'
+            package: '@openai/codex@0.180.0'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -86,3 +86,40 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/clients" --no-audit --no-fund "${{ matrix.package }}"
           export PATH="$RUNNER_TEMP/clients/node_modules/.bin:$PATH"
           python tests/agent_clients.py "${{ matrix.client }}"
+  publish:
+    if: >-
+      github.repository == 'harsha-vardhan-111/redline' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      startsWith(github.event.head_commit.message, 'Release Redline v0.4.0 ')
+    needs: [test, studio, integrations, agent-clients]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Publish the tested archive and verify the public download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v0.4.0
+          (cd dist && sha256sum redline.zip > SHA256SUMS)
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" dist/redline.zip dist/SHA256SUMS \
+              --target "$GITHUB_SHA" --title "Redline v0.4.0 · Automatic document checks" \
+              --notes-file releases/v0.4.0.md
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          gh release view "$tag" --json url,isDraft,assets --jq '{url, isDraft, assets: [.assets[].name]}'
+          mkdir -p "$RUNNER_TEMP/public"
+          cd "$RUNNER_TEMP/public"
+          for file in redline.zip SHA256SUMS; do
+            curl --retry 6 --retry-all-errors --fail --silent --show-error -L \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$file" -o "$file"
+            cmp "$GITHUB_WORKSPACE/dist/$file" "$file"
+          done
+          sha256sum --check SHA256SUMS
+          unzip -t redline.zip

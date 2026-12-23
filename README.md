@@ -13,7 +13,7 @@ python3 ../redline/install.py --hooks --project . --protect docs/pricing.md
 ```
 
 1. Inspect the proposed `docs/pricing.md.redline.json`. It contains the source text. Check the extracted values and add any missing wording or anchors. Commit the reviewed lock alongside the approved document. Existing locks are preserved.
-2. Restart your agent and review its project trust and hook prompts. The command above sets up both agents. Add `--agent codex` or `--agent claude-code` to select one. Repeat `--protect` for additional documents.
+2. Restart your agent and review its project trust and hook prompts. In Codex, open `/hooks` to review and trust the command. The command above sets up both agents. Add `--agent codex` or `--agent claude-code` to select one. Repeat `--protect` for additional documents.
 3. Ask the agent to edit a protected document. Redline runs when the agent tries to finish. To check the current changes yourself, run `python3 ../redline/skills/redline/scripts/guard.py check`. Add `--all` to scan unchanged pairs, or `--json` for machine-readable findings.
 
 ### What happens at the end of a turn?
@@ -55,7 +55,7 @@ Use the [pre-commit framework](https://pre-commit.com/) with this repository's `
 ```yaml
 repos:
   - repo: https://github.com/harsha-vardhan-111/redline
-    rev: REPLACE_WITH_REVIEWED_COMMIT_SHA
+    rev: 6bc76c7c330b344de1c44fade5b8f693501b7e66
     hooks:
       - id: redline
 ```
@@ -102,9 +102,9 @@ python3 "$tool" check --strict --lock terms.json --draft draft.md --json -
 python3 "$tool" restore --lock terms.json --draft draft.md -o proposed.md
 ```
 
-`init` extracts recognizable monetary amounts, dates, percentages and durations. It includes the original text in the lock. Use [the lock format](skills/redline/references/lock-format.md) to add exact wording, plain numbers or an explicit label such as `{"name":"Deposit","kind":"money","value":"$500","anchor":"deposit"}`.
+`init` extracts recognizable monetary amounts, dates, percentages and durations. It includes the original text in the lock. Generated locks set `approved_copy` to true, so edits outside the matched values also prompt review. Rephrasing can trigger this check. Use a curated lock without that flag when wording is flexible. Use [the lock format](skills/redline/references/lock-format.md) to add exact wording, plain numbers or an explicit label such as `{"name":"Deposit","kind":"money","value":"$500","anchor":"deposit"}`.
 
-`restore` creates a new Markdown or text file and checks it again. It proposes replacements only for supported numeric values with a unique context match. It declines ambiguous edits, missing clauses and disclosures. Review the proposed file before using it.
+`restore` creates a new Markdown or text file and checks it again. It proposes replacements only for supported numeric values with matching sentence context in the source, compatible units and unique labels. It declines ambiguous edits, missing clauses and disclosures. Review the proposed file before using it.
 
 | Exit | Meaning |
 | --- | --- |
@@ -178,15 +178,15 @@ python3 redline/install.py --project  # into the current repo, for the whole tea
 | Goose | `~/.config/goose/skills` | |
 | Aider, Continue, Zed, others | | paste [`portable/AGENTS-snippet.md`](portable/AGENTS-snippet.md) into `AGENTS.md` or your rules file |
 
-`--project` writes `.agents/skills`, `.claude/skills` and `.github/skills` in a repo, so everyone who clones it gets the skill. `--uninstall` removes it everywhere.
+`--project` writes `.agents/skills`, `.claude/skills` and `.github/skills` in a repo, so everyone who clones it gets the skill. Use `--uninstall --agent codex` for one agent or `--uninstall` for all managed user copies. Some agents share a folder. The installer declines unrelated or unmarked folders, including older installations. Move those aside before upgrading. It backs up modified managed copies on reinstall and leaves them alone on uninstall.
 
 ### Chat apps
 
-**Claude app (web, desktop, mobile, and the Word add-in):** download [redline.zip](dist/redline.zip), then Customize > Skills > Add > Upload. Turn on code execution in Settings.
+Chat apps need an explicit request for each review. The automated Git workflow above runs in supported coding clients.
 
-**ChatGPT (plans with skills):** Plugins > Skills > Add > Upload from your computer, using the same `redline.zip`.
-
-**Any other chatbot** (free ChatGPT, Custom GPTs, Gemini, Gems, Copilot): paste [`portable/redline-prompt.md`](portable/redline-prompt.md) into the instructions box or the chat.
+- **With an import option for custom skills**, use [redline.zip](dist/redline.zip) in the skill importer. Enable Python execution if the host requires it. File support varies by client and plan.
+- **With a Python sandbox**, attach [redline.py](skills/redline/scripts/redline.py) if supported and ask the assistant to run `compare --strict` on the two supplied documents. Ask for the actual tool output. An ordinary attachment does not install a skill.
+- **For a text-only chat** in Gemini, Claude, ChatGPT or another assistant, paste the [portable prompt](portable/redline-prompt.md) with your approved terms and draft. Expect a manual comparison. Double-check important changes with the local CLI.
 
 ### No AI at all
 
@@ -195,7 +195,7 @@ python3 skills/redline/scripts/redline.py template > my.lock.json     # fill in 
 python3 skills/redline/scripts/redline.py check --lock my.lock.json --draft draft.docx --html report.html
 python3 skills/redline/scripts/redline.py compare --old approved.docx --new draft.docx --html report.html
 ```
-Reads `.docx` (ignores tracked deletions, includes text boxes and footnotes), `.odt`, `.md`, `.txt` and `.html`. One file, Python 3.8+, no packages, no network calls. See the policy table above for exit codes.
+Reads `.docx` (including headers, footers and notes), `.odt`, `.md`, `.txt` and `.html`. It extracts text without rendering layouts or resolving every style or tracked change. Check the extracted text with `redline.py text FILE`. PDFs require a separate text extraction step. Screenshots and video are outside the checker’s scope. One file, Python 3.8+, no packages, no network calls. See the policy table above for exit codes.
 
 ## Use it
 
@@ -213,12 +213,12 @@ Coding agents edit documents too: pricing pages, terms of service, privacy polic
 - copy [`examples/ci/redline-check.yml`](examples/ci/redline-check.yml) into `.github/workflows/` so every pull request is checked against every lock in the repo, with annotations for findings, or
 - add the [pre-commit hook](examples/ci/pre-commit-config.yaml).
 
-The [composite Action](action.yml) runs the bundled checker with strict policy by default. Use a fresh checkout with Python 3, no existing `redline-reports/` directory and at least one tracked lock. The example warns on modified or deleted locks. Require code owner approval for `*.redline.json` through repository settings to enforce review. Reports stay on the runner unless you explicitly upload them.
+The [composite Action](action.yml) runs the bundled checker with strict policy by default. Use a fresh checkout with Python 3, no existing `redline-reports/` directory and at least one tracked lock. With `base-sha`, the Action blocks modified or deleted locks by default. Use `lock-changes: warn` only for an independently approved migration. Without a base commit, the Action can only evaluate the current locks. Require code owner approval for `*.redline.json` through repository settings to enforce review. Reports stay on the runner unless you explicitly upload them.
 
 No lock yet? `compare` checks an edit against the last approved version:
 ```
 git show main:docs/pricing.md > /tmp/approved.md
-python3 redline.py compare --old /tmp/approved.md --new docs/pricing.md
+python3 ../redline/skills/redline/scripts/redline.py compare --strict --old /tmp/approved.md --new docs/pricing.md
 ```
 
 ## Tests
@@ -235,6 +235,8 @@ python3 tests/test_generated.py                  # prints a scorecard
 `test_generated.py` builds 360 cases from them. It changes, deletes and softens every term, adds a conflicting second mention, removes or adds a negation and appends 15 kinds of hedge, and each one must be caught. It also rewrites each clean draft in ways that keep the meaning (CRLF line endings, smart quotes, five date formats, "15 percent" for "15%", "USD 4,800" for "$4,800", "thirty (30) days", bold values, a byte order mark, a neutral extra sentence), and none of those may raise an alarm. Eight realistic clean documents (pricing page, API limits, release notes, an invitation, a rupee rental listing and more) must pass with nothing flagged.
 
 The [handwritten suite](tests/test_review.py) adds 28 cases outside the mutation generator. Its detection metrics group violations and review requests together. It also checks each expected exit code. These are regression fixtures, not estimates of accuracy on customer documents.
+
+[Release regressions](tests/test_release.py) include 336 label swaps and 336 unchanged controls, plus restoration, installer, report paths, lock changes and ZIP consistency. [Agent fixtures](tests/agent_clients.py) run the real coding clients against fixed replies on loopback. A changed document must cause exactly one continuation containing Redline’s reason. A clean one must cause none. This tests the hooks without a paid model or a user account. It cannot predict whether a model will fix an error.
 
 ## Privacy
 
