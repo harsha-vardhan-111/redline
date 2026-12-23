@@ -17,6 +17,20 @@ import redline as r
 
 
 class Release(unittest.TestCase):
+    def test_overlapping_and_adjacent_matches(self):
+        occupied = r._Coverage("€12345")
+        occupied.mark(1, 3)
+        occupied.mark(2, 5)
+        self.assertFalse(occupied.overlaps(0, 1))
+        self.assertFalse(occupied.overlaps(5, 6))
+        self.assertTrue(occupied.overlaps(0, 2))
+        self.assertTrue(occupied.overlaps(4, 6))
+        self.assertEqual([h["text"] for h in r.find_money("$10 USD, $20.")], ["$10", "$20"])
+        dates = r.find_dates("January 1st, 2027 and February 2", 2026)
+        self.assertEqual([h["text"] for h in dates], ["January 1st, 2027", "February 2"])
+        durations = r.find_durations("Net 30 days. 14 days.")
+        self.assertEqual([h["text"] for h in durations], ["Net 30 days", "14 days"])
+
     def test_swaps_and_unchanged_controls(self):
         labels = [("Basic", "Pro"), ("Business", "Personal"), ("Tier 1", "Tier 2"),
                   ("Plan A", "Plan B"), ("US", "UK"), ("Q1", "Q2"), ("Plan US", "Plan UK"),

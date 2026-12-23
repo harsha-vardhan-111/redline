@@ -237,8 +237,17 @@ MULT_RE = r"(?:\s?(?:k|m|mn|bn|million|billion|thousand|lakhs?|crores?)\b)"
 # ---------------------------------------------------------------- finding values
 
 
-def _overlaps(span, spans):
-    return any(span[0] < e and s < span[1] for s, e in spans)
+class _Coverage:
+    """Index half-open character ranges without rescanning all prior matches."""
+
+    def __init__(self, text):
+        self.used = bytearray(len(text))
+
+    def mark(self, start, end):
+        self.used[start:end] = b"\x01" * (end - start)
+
+    def overlaps(self, start, end):
+        return self.used.find(b"\x01", start, end) >= 0
 
 
 def find_percents(text):
@@ -252,7 +261,7 @@ def find_percents(text):
 
 
 def find_money(text):
-    out, spans = [], []
+    out, spans = [], _Coverage(text)
 
     def push(m, num, mult):
         v = to_number(num)
@@ -262,8 +271,8 @@ def find_money(text):
         if not math.isfinite(v):
             raise RedlineError("money value too large")
         span = (m.start(), m.end())
-        if not _overlaps(span, spans):
-            spans.append(span)
+        if not spans.overlaps(*span):
+            spans.mark(*span)
             out.append({"kind": "money", "value": v, "start": m.start(), "end": m.end(), "text": m.group(0).strip()})
 
     for m in re.finditer(CUR_PRE + r"\s?(\d+(?:,\d+)*(?:\.\d+)?)(" + MULT_RE + r")?", text, flags=re.I):
@@ -281,14 +290,16 @@ def find_durations(text):
     for m in re.finditer(r"\bnet[\s-]?(\d{1,3})\b(?:[ \t]+days?\b)?", text, flags=re.I):
         out.append({"kind": "duration", "value": (float(m.group(1)), "net"), "start": m.start(), "end": m.end(),
                     "text": m.group(0), "weak": False})
-    net = out[:]
+    net = _Coverage(text)
+    for h in out:
+        net.mark(h["start"], h["end"])
     pat = (r"(?<![\w.])(" + NUM + r"|an?)(?:\s*\(\s*\d+\s*\))?[\s-]+"
            r"(business days?|working days?|calendar days?|hours?|days?|weeks?|months?|years?)\b")
     for m in re.finditer(pat, text, flags=re.I):
         v = to_number(m.group(1))
         if v is None:
             continue
-        if any(h["value"][1] == "net" and h["start"] <= m.start() < h["end"] for h in net):
+        if net.overlaps(m.start(), m.start() + 1):
             continue
         out.append({"kind": "duration", "value": (v, UNIT[m.group(2).lower()]), "start": m.start(), "end": m.end(),
                     "text": m.group(0), "weak": m.group(1).lower() in ("a", "an")})
@@ -303,7 +314,7 @@ def _mk_date(y, mo, d):
 
 
 def find_dates(text, default_year=None):
-    out, taken = [], []
+    out, taken = [], _Coverage(text)
     mon = r"(" + "|".join(sorted(MONTHS, key=len, reverse=True)) + r")\.?"
     pats = [
         (r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", lambda g: [_mk_date(g[0], g[1], g[2])]),
@@ -316,11 +327,11 @@ def find_dates(text, default_year=None):
     ]
     for pat, build in pats:
         for m in re.finditer(pat, text, flags=re.I):
-            if _overlaps((m.start(), m.end()), taken):
+            if taken.overlaps(*m.span()):
                 continue
             cands = [c for c in build(m.groups()) if c]
             if cands:
-                taken.append((m.start(), m.end()))
+                taken.mark(*m.span())
                 out.append({"kind": "date", "value": cands, "start": m.start(), "end": m.end(), "text": m.group(0)})
     if default_year:
         no_year = [
@@ -329,12 +340,12 @@ def find_dates(text, default_year=None):
         ]
         for pat, md in no_year:
             for m in re.finditer(pat, text, flags=re.I):
-                if _overlaps((m.start(), m.end()), taken):
+                if taken.overlaps(*m.span()):
                     continue
                 mo, d = md(m.groups())
                 c = _mk_date(default_year, mo, d)
                 if c:
-                    taken.append((m.start(), m.end()))
+                    taken.mark(*m.span())
                     out.append({"kind": "date", "value": [c], "start": m.start(), "end": m.end(), "text": m.group(0)})
     return out
 
@@ -534,10 +545,8 @@ def currency(value):
     return None
 
 
-def agrees(kind, value, hit, year):
-    unit = currency(value) if kind == "money" else None
-    return (not unit or unit == currency(hit["text"])) and same(
-        kind, parse_value(kind, value, year), hit["value"])
+def _agrees(kind, target, unit, hit):
+    return (not unit or unit == currency(hit["text"])) and same(kind, target, hit["value"])
 
 
 def cues(label):
@@ -623,6 +632,10 @@ def phrase_pattern(phrase):
     return r"[\s*_]+".join(re.escape(w) for w in phrase.split())
 
 
+_SOFT_PATTERNS = {s: re.compile(r"(?<![\w])" + phrase_pattern(s) + r"\s*$")
+                  for s in SOFT_CHECKED + SOFT_REVIEW + SOFT_DATE}
+
+
 def suspect_value(kind, text, hit):
     start, end = hit["start"], hit["end"]
     pre, post = text[max(0, start - 20):start], text[end:end + 25]
@@ -704,7 +717,7 @@ def replacements(report, draft):
         if norm(draft[a:b]) != f["found"] or not any(
                 h["text"] == value for h in find_kind(f["kind"], value)):
             continue
-        if any(other is not f and other["span"] and _overlaps((a, b), [other["span"]])
+        if any(other is not f and other["span"] and a < other["span"][1] and other["span"][0] < b
                for other in report["findings"]):
             continue
         if f.get("bound"):
@@ -736,7 +749,7 @@ def check(lock, draft_text):
     source_l = source.lower()
     allow = [norm(a).lower() for a in lock.get("allow_phrases", [])]
     dy = lock.get("default_year")
-    findings, used_spans = [], []
+    findings, used_spans = [], _Coverage(body)
     kept_by_term, unresolved = {}, set()
 
     def add(status, kind, term, expected, found, span=None, confidence="checked", why="", strike=None):
@@ -787,14 +800,16 @@ def check(lock, draft_text):
     bindings = {k: assignments(grouped[k], body, hits) for k, hits in by_kind.items()}
     source_values = {k: find_kind(k, approved, dy) for k in by_kind}
     source_bindings = {k: assignments(grouped[k], approved, hits) for k, hits in source_values.items()}
+    targets = {id(t): (parse_value(k, t["value"], dy), currency(t["value"]) if k == "money" else None)
+               for k in by_kind for t in grouped[k]}
     for term in lock["terms"]:
         kind = term.get("kind", "text")
         val = term.get("value", "")
         if kind != "text":
-            target = parse_value(kind, val, dy)
+            target, unit = targets[id(term)]
             bound = id(term) in bindings[kind]
             hits = bindings[kind].get(id(term), by_kind[kind])
-            match = [h for h in hits if agrees(kind, val, h, dy)]
+            match = [h for h in hits if _agrees(kind, target, unit, h)]
             if match and not bound and term.get("context") and cues(term["context"]):
                 if not any(cues(term["context"]) & cues(label)
                            for h, label in contexts(body, hits) if h in match):
@@ -806,7 +821,7 @@ def check(lock, draft_text):
                 add("missing", kind, term, val, None, why="no value near the required anchor")
                 continue
             if match and len(grouped[kind]) > 1 and all(
-                    _overlaps((h["start"], h["end"]), used_spans) for h in match):
+                    used_spans.overlaps(h["start"], h["end"]) for h in match):
                 add("review", kind, term, val, None, confidence="review",
                     why="the only matching evidence already belongs to another term")
                 continue
@@ -814,15 +829,15 @@ def check(lock, draft_text):
             own_soft = set()
             evidence = source_bindings[kind].get(id(term), source_values[kind])
             for sh in evidence:
-                if agrees(kind, val, sh, dy):
+                if _agrees(kind, target, unit, sh):
                     pre = source_l[max(0, sh["start"] - 26):sh["start"]]
                     pre = re.sub(r"[*_`]", " ", pre)
                     own_soft |= {s for s in SOFT_CHECKED + SOFT_REVIEW + SOFT_DATE
-                                 if re.search(r"(?<![\w])" + phrase_pattern(s) + r"\s*$", pre)}
+                                 if _SOFT_PATTERNS[s].search(pre)}
             if match and len(grouped[kind]) > 1:
-                unused = [h for h in match if not _overlaps((h["start"], h["end"]), used_spans)]
+                unused = [h for h in match if not used_spans.overlaps(h["start"], h["end"])]
                 if len(unused) > 1 and any(
-                        peer is not term and agrees(kind, peer["value"], unused[0], dy)
+                        peer is not term and _agrees(kind, *targets[id(peer)], unused[0])
                         for peer in grouped[kind]):
                     match = unused[:1]
             if match and bound:
@@ -830,7 +845,7 @@ def check(lock, draft_text):
                     if other not in match and not other.get("weak"):
                         add("changed", kind, term, val, other["text"], (other["start"], other["end"]),
                             why="a conflicting value appears under the same label")
-                        used_spans.append((other["start"], other["end"]))
+                        used_spans.mark(other["start"], other["end"])
             if match:
                 for h in match:
                     if suspect_value(kind, body, h) and not any(
@@ -849,7 +864,7 @@ def check(lock, draft_text):
                         for s in sorted(words, key=len, reverse=True):
                             if s in str(val).lower() or s in own_soft:
                                 continue
-                            mm = re.search(r"(?<![\w])" + phrase_pattern(s) + r"\s*$", before)
+                            mm = _SOFT_PATTERNS[s].search(before)
                             if mm:
                                 hit = (h, win + mm.start(), win + mm.start() + len(mm.group().rstrip()), s, conf)
                                 break
@@ -864,9 +879,10 @@ def check(lock, draft_text):
                 else:
                     h = match[0]
                     add("kept", kind, term, val, h["text"], (h["start"], h["end"]))
-                used_spans += [(x["start"], x["end"]) for x in match]
+                for x in match:
+                    used_spans.mark(x["start"], x["end"])
             else:
-                others = [h for h in hits if not _overlaps((h["start"], h["end"]), used_spans) and not h.get("weak")]
+                others = [h for h in hits if not used_spans.overlaps(h["start"], h["end"]) and not h.get("weak")]
                 if kind == "duration":  # prefer a value in the same unit ("5 business days" for "3 business days")
                     others.sort(key=lambda h: h["value"][1] != target[1])
                 if others:
@@ -875,7 +891,7 @@ def check(lock, draft_text):
                     findings[-1]["bound"] = (bound and len(hits) == 1 and len(evidence) == 1
                         and evidence[0]["text"] == str(val)
                         and safe_edit(kind, approved, evidence[0], body, h))
-                    used_spans.append((h["start"], h["end"]))
+                    used_spans.mark(h["start"], h["end"])
                 else:
                     add("missing", kind, term, val, None, why="the locked value does not appear in the draft")
         else:
@@ -894,7 +910,7 @@ def check(lock, draft_text):
                         why="a negation was added in front of your wording")
                 else:
                     add("kept", "text", term, val, body[m.start():m.end()], (m.start(), m.end()))
-                used_spans.append((m.start(), m.end()))
+                used_spans.mark(*m.span())
                 continue
             words = content_words(v)
             best, best_span = 0.0, None
@@ -926,24 +942,25 @@ def check(lock, draft_text):
         for m in re.finditer(r"(?<![\w])" + phrase_pattern(p) + r"(?![\w])", body_l):
             add("forbidden", "phrase", phrase, "not present", body[m.start():m.end()], (m.start(), m.end()),
                 why="the lock says this must not appear")
-            used_spans.append((m.start(), m.end()))
+            used_spans.mark(*m.span())
 
     # 3. hedges, caps and carve-outs nobody asked for (longest phrase wins)
-    hedge_spans = []
+    hedge_spans = _Coverage(body)
     pats = []
     for cat, ps in HEDGES.items():
         for p in ps:
             is_re = any(c in p for c in "()[]?|\\")
-            pats.append((p if is_re else phrase_pattern(p), cat, len(p)))
+            if is_re or p.split()[0] in body_l:
+                pats.append((p if is_re else phrase_pattern(p), cat, len(p)))
     for pat, cat, _ in sorted(pats, key=lambda x: -x[2]):
         for m in re.finditer(r"(?<![\w])" + pat + r"(?![\w])", body_l):
             phrase = body_l[m.start():m.end()]
             if phrase in source_l or any(phrase in a or a in phrase for a in allow):
                 continue
             span = (m.start(), m.end())
-            if _overlaps(span, used_spans + hedge_spans):
+            if used_spans.overlaps(*span) or hedge_spans.overlaps(*span):
                 continue
-            hedge_spans.append(span)
+            hedge_spans.mark(*span)
             conf = "review" if cat in REVIEW_CATS else "checked"
             add("added", cat, cat, "not in your terms", body[m.start():m.end()], span,
                 confidence=conf, why=f"{cat} wording that is not in your terms")
@@ -961,7 +978,7 @@ def check(lock, draft_text):
                         continue  # the month
                     if re.search(MAY_OK, body_l[m.start():m.start() + 30]):
                         continue
-                if _overlaps((m.start(), m.end()), hedge_spans):
+                if hedge_spans.overlaps(*m.span()):
                     continue
                 add("softened", "obligation", "obligation", "must / shall / will", body[m.start():m.end()],
                     (m.start(), m.end()), confidence="review", why=f'"{w}" can turn a firm term into an optional one')
@@ -971,17 +988,19 @@ def check(lock, draft_text):
     for term in lock["terms"]:
         k = term.get("kind", "text")
         if k in ("percent", "money", "date", "duration"):
-            value = term.get("value", "")
-            known.append((k, parse_value(k, value, dy), currency(value) if k == "money" else None))
+            known.append((k, *targets[id(term)]))
     for k in ("percent", "money", "duration", "date"):
         for h in find_kind(k, source, dy):
             known.append((k, h["value"], currency(h["text"]) if k == "money" else None))
-    flagged = [tuple(f["span"]) for f in findings if f["span"]]
+    # From here on, both matches and existing findings exclude a new finding.
+    for finding in findings:
+        if finding["span"]:
+            used_spans.mark(*finding["span"])
     noun = {"percent": "percentage", "money": "amount", "date": "date", "duration": "time period"}
     for k in ("percent", "money", "date", "duration"):
-        for h in find_kind(k, body, dy):
+        for h in (by_kind[k] if k in by_kind else find_kind(k, body, dy)):
             span = (h["start"], h["end"])
-            if h.get("weak") or _overlaps(span, used_spans + flagged):
+            if h.get("weak") or used_spans.overlaps(*span):
                 continue
             if any(kk == k and vv is not None and same(k, vv, h["value"])
                    and (not unit or unit == currency(h["text"])) for kk, vv, unit in known):
@@ -992,7 +1011,7 @@ def check(lock, draft_text):
             for term in lock["terms"]:
                 if term.get("kind") != k:
                     continue
-                tv = parse_value(k, term.get("value", ""), dy)
+                tv = targets[id(term)][0]
                 if k == "duration" and tv and tv[1] != h["value"][1]:
                     continue
                 name_words = [w for w in content_words(str(term.get("name", ""))) if len(w) > 3]
@@ -1002,29 +1021,29 @@ def check(lock, draft_text):
             if rival:
                 add("changed", k, rival, rival.get("value"), h["text"], span,
                     why="a second, different value for this term")
-                flagged.append(span)
+                used_spans.mark(*span)
                 continue
             n = noun[k]
             add("added", k, f"new {n}", "not in your terms", h["text"], span, confidence="review",
                 why=("an " if n[0] in "aeiou" else "a ") + n + " that is not in your terms")
-            flagged.append(span)
+            used_spans.mark(*span)
 
     # plain counts (seats, capacity): only flag a second, different count named like the term
     num_terms = [t for t in lock["terms"] if t.get("kind") == "number"]
     if num_terms:
-        for h in find_numbers(body):
+        for h in by_kind["number"]:
             span = (h["start"], h["end"])
-            if _overlaps(span, used_spans + flagged):
+            if used_spans.overlaps(*span):
                 continue
             words = set(content_words(sentence_at(body, *span)))
             for term in num_terms:
-                tv = parse_value("number", term.get("value"), dy)
+                tv = targets[id(term)][0]
                 name_words = [w for w in content_words(str(term.get("name", ""))) if len(w) > 3]
                 if tv is not None and not same("number", tv, h["value"]) and name_words and \
                         any(w in words or w.rstrip("s") in words for w in name_words):
                     add("changed", "number", term, term.get("value"), h["text"], span,
                         why="a second, different value for this term")
-                    flagged.append(span)
+                    used_spans.mark(*span)
                     break
 
     if lock.get("approved_copy") and approved and body != approved and not any(f["status"] != "kept" for f in findings):
