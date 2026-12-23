@@ -59,6 +59,20 @@ class Release(unittest.TestCase):
         self.assertFalse(r.find_money("Offers 50 requests to users 30 and older."))
         self.assertEqual(len(r.find_durations("Net 30 days.")), 1)
 
+    def test_term_dispositions_do_not_overlap(self):
+        original = "Plan A $29. Plan B $10. Notice 30 days."
+        draft = "Plan A $29. Plan B $10. Notice thirty ( 60 ) days."
+        report = r.compare(original, draft)
+        self.assertEqual(r.decision(report), 3)
+        self.assertEqual(report["summary"]["kept"], 2)
+        self.assertEqual(report["summary"]["to_review"], 1)
+        self.assertEqual([f["status"] for f in report["findings"]], ["kept", "kept", "review"])
+        lock = {"terms": [{"name": "Deposit", "kind": "money", "value": "$500", "anchor": "deposit"},
+                          {"name": "Rate", "kind": "percent", "value": "5%"}]}
+        report = r.check(lock, "Deposit $500. Rate 5%. Deposit $600.")
+        self.assertEqual(r.decision(report), 1)
+        self.assertEqual([f["term"] for f in report["findings"] if f["status"] == "kept"], ["Rate"])
+
     def test_restoration_boundaries(self):
         for a, b in [("Fee $500.", "Fee -$600."), ("Fee $500.", "Fee $4 800."),
                      ("Fee $500.", "Fee $600–750."), ("Monthly fee $500.", "Annual fee $600."),

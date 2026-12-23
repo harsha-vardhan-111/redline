@@ -737,6 +737,7 @@ def check(lock, draft_text):
     allow = [norm(a).lower() for a in lock.get("allow_phrases", [])]
     dy = lock.get("default_year")
     findings, used_spans = [], []
+    kept_by_term, unresolved = {}, set()
 
     def add(status, kind, term, expected, found, span=None, confidence="checked", why="", strike=None):
         snippet = sentence_at(body, *span) if span else ""
@@ -750,6 +751,12 @@ def check(lock, draft_text):
             "confidence": confidence, "disclosed": is_disc, "why": why,
             "span": list(span) if span else None, "strike": strike,
         })
+
+        if isinstance(term, dict):
+            if status == "kept":
+                kept_by_term[id(term)] = id(findings[-1])
+            else:
+                unresolved.add(id(term))
 
     # Flag simple actor/object reversals even when the amounts do not move.
     # Compare complete modal clauses, never infer legal equivalence.
@@ -1041,7 +1048,10 @@ def check(lock, draft_text):
                 add("review", k, "Reviewer notes", "verify separately", None, confidence="review",
                     why="a value in the notes needs human review")
                 break
-    return summarize(lock, findings, body, notes)
+    # A matching occurrence cannot clear an unresolved finding for the same term.
+    # Use object identity here because IDs and names can be absent in hand-written locks.
+    conflicted = {kept_by_term[t] for t in unresolved if t in kept_by_term}
+    return summarize(lock, [f for f in findings if id(f) not in conflicted], body, notes)
 
 
 def summarize(lock, findings, body, notes):
